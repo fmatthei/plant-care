@@ -638,7 +638,6 @@ const TRANSLATIONS = {
     'reschedule.inDays.other':            "in {n} days",
     'reschedule.then':                    "Then {a} · {b}",
     'reschedule.keep.sameDates':          "Same dates as before.",
-    'reschedule.keep.todayCountsFor':     "Same dates as before. Today counts for {date}.",
     'reschedule.modify.fromToday.one':    "Every {n} day, counted from today.",
     'reschedule.modify.fromToday.other':  "Every {n} days, counted from today.",
     'reschedule.legend.missed':           "Missed",
@@ -1173,7 +1172,6 @@ const TRANSLATIONS = {
     'reschedule.inDays.other': "en {n} días",
     'reschedule.then': "Luego {a} · {b}",
     'reschedule.keep.sameDates': "Mismas fechas que antes.",
-    'reschedule.keep.todayCountsFor': "Mismas fechas que antes. Hoy cuenta para el {date}.",
     'reschedule.modify.fromToday.one': "Cada {n} día, contado desde hoy.",
     'reschedule.modify.fromToday.other': "Cada {n} días, contados desde hoy.",
     'reschedule.legend.missed': "No realizada",
@@ -1926,6 +1924,7 @@ async function loadFromSupabase() {
       nextDueOverride: t.next_due_override ?? null,
       preCompletionLastDone:        t.pre_completion_last_done         ?? null,
       preCompletionNextDueOverride: t.pre_completion_next_due_override ?? null,
+      preCompletionRecurrence:      t.pre_completion_recurrence        ?? null,
       paused:          t.paused            ?? false,
       owner:           ownerMap[t.owner_id] ?? '',
       instructions:    t.instructions      ?? '',
@@ -2409,11 +2408,15 @@ async function markTaskDone(plantId, taskId) {
   // restore is a verbatim field-copy, so it is recurrence-type-agnostic.
   const preCompletionLastDone = task.lastDone;
   const preCompletionOverride = task.nextDueOverride;
+  // The reschedule prompt's "Accept Modified" can rewrite the recurrence itself
+  // (shifted weekdays, moved yearly anchor), so snapshot it for undo as well.
+  const preCompletionRecurrence = preRecType !== 'one-off' ? taskRecurrenceJson(task) : null;
 
   task.lastDone = todayStr();
   task.nextDueOverride = null; // clear any manual override when marking done
   task.preCompletionLastDone = preCompletionLastDone;
   task.preCompletionNextDueOverride = preCompletionOverride;
+  task.preCompletionRecurrence = preCompletionRecurrence;
 
   const taskCfg = getTaskConfig(task);
   // #434: attribute the completion to the actual actor (the logged-in member),
@@ -2437,6 +2440,7 @@ async function markTaskDone(plantId, taskId) {
       next_due_override: null,
       pre_completion_last_done: preCompletionLastDone,
       pre_completion_next_due_override: preCompletionOverride,
+      pre_completion_recurrence: preCompletionRecurrence,
     })
     .eq('id', taskId)
     .then(({ error }) => { if (error) console.error('markTaskDone task update error:', error); });
@@ -2494,6 +2498,15 @@ async function markTaskDone(plantId, taskId) {
   }
 }
 
+// The tasks.recurrence JSONB shape for a task's in-memory recurrence fields.
+function taskRecurrenceJson(task) {
+  return task.recurrenceType === 'one-off'
+    ? { type: 'one-off' }
+    : task.recurrenceType === 'yearly'
+    ? { type: 'yearly', month: task.recurrenceMonth, day: task.recurrenceDay }
+    : { type: task.recurrenceType, every: task.frequencyDays, unit: task.recurrenceUnit ?? 'days', days: task.weekdays ?? [] };
+}
+
 async function undoMarkTaskDone(plantId, taskId) {
   const plant = getPlant(plantId);
   const task = plant?.tasks.find(t => t.id === taskId);
@@ -2509,18 +2522,36 @@ async function undoMarkTaskDone(plantId, taskId) {
   task.preCompletionLastDone = null;
   task.preCompletionNextDueOverride = null;
 
+  // Restore the recurrence snapshot too, so a reschedule-prompt "Accept
+  // Modified" (shifted weekdays / moved yearly anchor) is undone with the
+  // completion. A null snapshot (completion predates the column, or one-off)
+  // leaves the recurrence untouched.
+  const restoreRecurrence = task.preCompletionRecurrence ?? null;
+  task.preCompletionRecurrence = null;
+  const dbRestore = {
+    last_done: restoreLastDone,
+    next_due_override: restoreOverride,
+    pre_completion_last_done: null,
+    pre_completion_next_due_override: null,
+    pre_completion_recurrence: null,
+  };
+  if (restoreRecurrence) {
+    task.recurrenceType  = restoreRecurrence.type;
+    task.frequencyDays   = restoreRecurrence.every;
+    task.recurrenceUnit  = restoreRecurrence.unit  ?? 'days';
+    task.weekdays        = restoreRecurrence.days  ?? [];
+    task.recurrenceMonth = restoreRecurrence.month ?? null;
+    task.recurrenceDay   = restoreRecurrence.day   ?? null;
+    dbRestore.recurrence = restoreRecurrence;
+  }
+
   // Remove the most recent care log entry for this task (today's entry)
   const idx = plant.careLog.findIndex(e => e.taskId === taskId && e.date === todayStr());
   if (idx !== -1) plant.careLog.splice(idx, 1);
 
   await supabaseClient
     .from('tasks')
-    .update({
-      last_done: restoreLastDone,
-      next_due_override: restoreOverride,
-      pre_completion_last_done: null,
-      pre_completion_next_due_override: null,
-    })
+    .update(dbRestore)
     .eq('id', taskId)
     .then(({ error }) => { if (error) console.error('undoMarkTaskDone task update error:', error); });
   await supabaseClient
@@ -2724,11 +2755,7 @@ async function updateTask(plantId, taskId, updates) {
 
   const recurrenceFields = ['recurrenceType', 'frequencyDays', 'recurrenceUnit', 'weekdays', 'recurrenceMonth', 'recurrenceDay'];
   if (recurrenceFields.some(f => f in updates)) {
-    dbUpdates.recurrence = task.recurrenceType === 'one-off'
-      ? { type: 'one-off' }
-      : task.recurrenceType === 'yearly'
-      ? { type: 'yearly', month: task.recurrenceMonth, day: task.recurrenceDay }
-      : { type: task.recurrenceType, every: task.frequencyDays, unit: task.recurrenceUnit ?? 'days', days: task.weekdays ?? [] };
+    dbUpdates.recurrence = taskRecurrenceJson(task);
   }
 
   if (Object.keys(dbUpdates).length === 0) return;
@@ -5549,12 +5576,13 @@ function getSundayOfWeek(dateStr) {
 }
 
 // The first `count` occurrence dates strictly after today on the sequence
-// anchorDate + interval, +2*interval, +3*interval, …
+// anchorDate, +interval, +2*interval, … (anchorDate itself counts when it is
+// still in the future — an early completion does not skip it).
 function intervalOccurrencesAfterToday(anchorDate, intervalDays, count) {
   const out = [];
   const today = todayStr();
   const step = Math.max(1, intervalDays);
-  let cursor = addDays(anchorDate, step);
+  let cursor = anchorDate;
   while (cursor <= today) cursor = addDays(cursor, step);
   while (out.length < count) {
     out.push(cursor);
@@ -5595,7 +5623,12 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
     const shiftMonth  = Number(today.slice(5, 7));   // completion-date month
     const shiftDay    = Number(today.slice(8, 10));  // completion-date day
     const shiftLabel  = formatDateShort(today);      // e.g. "Jul 8"
-    const keepNextDue = computeNextDue(task);         // next year's original anchor
+    // Keep = the next original anchor strictly after today (never skips: an
+    // early completion leaves this year's anchor due; a completion after New
+    // Year does not jump a whole year). computeNextDue() would instead return
+    // the anchor in the year after lastDone's year (#401-8), so when the two
+    // differ, Keep pins the date via next_due_override (see keepFirstDate).
+    const keepNextDue = nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, addDays(today, 1));
     const keepLabel   = keepNextDue ? formatDate(keepNextDue) : '—';
     const anchorLabel = `${YEARLY_MONTH_NAMES[(task.recurrenceMonth ?? 1) - 1]} ${task.recurrenceDay ?? ''}`;
     const isLate      = displacement > 0;   // #401-12: yearly is late when a prior cycle's anchor has already passed
@@ -5647,6 +5680,9 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
     // not next_due_override — the override self-reverts on the next completion).
     overlay.dataset.modifiedMonth = String(shiftMonth);
     overlay.dataset.modifiedDay   = String(shiftDay);
+    // Only pin when the default next due differs — otherwise Keep writes
+    // nothing and the task carries no manual override.
+    overlay.dataset.keepFirstDate = keepNextDue && keepNextDue !== computeNextDue(task) ? keepNextDue : '';
     overlay.innerHTML = yearlyCard;
     overlay.addEventListener('click', handleEvent);
     document.body.appendChild(overlay);
@@ -5660,9 +5696,9 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   // Next occurrences under each choice — computed by count, not by a fixed
   // calendar window, so far-off dates (long intervals, very late / very early
   // completions) are always shown.
-  //   Keep:   the original rhythm's occurrences strictly after today. For an
-  //           early interval completion, today counts for the upcoming due
-  //           date, so the first one is due + interval.
+  //   Keep:   the original rhythm's occurrences strictly after today. An
+  //           early completion never skips the upcoming due date — it stays
+  //           the next due (interval and weekdays alike).
   //   Modify: interval → the rhythm restarts from today; weekdays → the
   //           weekday set shifts by the displacement.
   const OCCURRENCES = 3;
@@ -5713,8 +5749,7 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
 
   const keepWhy = recType === 'weekdays'
     ? escapeHtml(originalWeekdaysLabel)
-    : isLate ? t('reschedule.keep.sameDates')
-             : t('reschedule.keep.todayCountsFor', { date: escapeHtml(formatDateShort(mostRecentDueDate)) });
+    : t('reschedule.keep.sameDates');
   const modifyWhy = recType === 'weekdays'
     ? escapeHtml(modifiedWeekdaysLabel)
     : tn('reschedule.modify.fromToday', interval);
@@ -8623,7 +8658,9 @@ async function handleEvent(e) {
         // Interval: markTaskDone re-anchored the schedule to today, so keeping
         // the original rhythm means pinning its next date. Completing on that
         // date then continues the rhythm (lastDone + interval).
-        if (keepFirstDate && recurrenceType === 'interval') {
+        // Yearly: pinned only when the next original anchor differs from the
+        // default (early completion, or a late one after New Year).
+        if (keepFirstDate && (recurrenceType === 'interval' || recurrenceType === 'yearly')) {
           await updateTask(plantId, taskId, { nextDueOverride: keepFirstDate });
           renderApp();
         }

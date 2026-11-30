@@ -633,6 +633,14 @@ const TRANSLATIONS = {
     'reschedule.deltaLater.other':        "→ {n} days later",
     'reschedule.deltaEarlier.one':        "← {n} day earlier",
     'reschedule.deltaEarlier.other':      "← {n} days earlier",
+    'reschedule.nextDueLabel':            "Next due",
+    'reschedule.inDays.one':              "in {n} day",
+    'reschedule.inDays.other':            "in {n} days",
+    'reschedule.then':                    "Then {a} · {b}",
+    'reschedule.keep.sameDates':          "Same dates as before.",
+    'reschedule.keep.todayCountsFor':     "Same dates as before. Today counts for {date}.",
+    'reschedule.modify.fromToday.one':    "Every {n} day, counted from today.",
+    'reschedule.modify.fromToday.other':  "Every {n} days, counted from today.",
     'reschedule.legend.missed':           "Missed",
     'reschedule.legend.nextOccurrences':  "Next occurrences",
     'reschedule.yearly.everyYearOn':      "Every year on {anchor}",
@@ -1160,6 +1168,14 @@ const TRANSLATIONS = {
     'reschedule.deltaLater.other': "→ {n} días después",
     'reschedule.deltaEarlier.one': "← {n} día antes",
     'reschedule.deltaEarlier.other': "← {n} días antes",
+    'reschedule.nextDueLabel': "Próximo vencimiento",
+    'reschedule.inDays.one': "en {n} día",
+    'reschedule.inDays.other': "en {n} días",
+    'reschedule.then': "Luego {a} · {b}",
+    'reschedule.keep.sameDates': "Mismas fechas que antes.",
+    'reschedule.keep.todayCountsFor': "Mismas fechas que antes. Hoy cuenta para el {date}.",
+    'reschedule.modify.fromToday.one': "Cada {n} día, contado desde hoy.",
+    'reschedule.modify.fromToday.other': "Cada {n} días, contados desde hoy.",
     'reschedule.legend.missed': "No realizada",
     'reschedule.legend.nextOccurrences': "Próximas ocurrencias",
     'reschedule.yearly.everyYearOn': "Cada año el {anchor}",
@@ -5532,28 +5548,30 @@ function getSundayOfWeek(dateStr) {
   return d.toISOString().split('T')[0];
 }
 
-// Occurrence dates (strictly after today, through gridEnd) on the sequence
+// The first `count` occurrence dates strictly after today on the sequence
 // anchorDate + interval, +2*interval, +3*interval, …
-function intervalOccurrencesAfterToday(anchorDate, intervalDays, gridEnd) {
+function intervalOccurrencesAfterToday(anchorDate, intervalDays, count) {
   const out = [];
   const today = todayStr();
-  let cursor = addDays(anchorDate, intervalDays);
-  while (cursor <= today) cursor = addDays(cursor, intervalDays);
-  while (cursor <= gridEnd) {
+  const step = Math.max(1, intervalDays);
+  let cursor = addDays(anchorDate, step);
+  while (cursor <= today) cursor = addDays(cursor, step);
+  while (out.length < count) {
     out.push(cursor);
-    cursor = addDays(cursor, intervalDays);
+    cursor = addDays(cursor, step);
   }
   return out;
 }
 
-// Occurrence dates (strictly after today, through gridEnd) of any of the given weekday numbers.
-function weekdayOccurrencesAfterToday(weekdays, gridEnd) {
-  if (!weekdays || weekdays.length === 0) return [];
+// The first `count` dates strictly after today that fall on any of the given weekday numbers.
+function weekdayOccurrencesAfterToday(weekdays, count) {
+  const valid = (weekdays ?? []).filter(d => Number.isInteger(d) && d >= 0 && d <= 6);
+  if (valid.length === 0) return [];
   const out = [];
   let cursor = addDays(todayStr(), 1);
-  while (cursor <= gridEnd) {
+  while (out.length < count) {
     const dow = new Date(cursor + 'T12:00:00').getDay();
-    if (weekdays.includes(dow)) out.push(cursor);
+    if (valid.includes(dow)) out.push(cursor);
     cursor = addDays(cursor, 1);
   }
   return out;
@@ -5637,16 +5655,23 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
 
   const isLate = displacement > 0;
   const absDays = Math.abs(displacement);
+  const today = todayStr();
 
-  // Compute Original and Modified occurrence dates.
-  let originalDates = [];
+  // Next occurrences under each choice — computed by count, not by a fixed
+  // calendar window, so far-off dates (long intervals, very late / very early
+  // completions) are always shown.
+  //   Keep:   the original rhythm's occurrences strictly after today. For an
+  //           early interval completion, today counts for the upcoming due
+  //           date, so the first one is due + interval.
+  //   Modify: interval → the rhythm restarts from today; weekdays → the
+  //           weekday set shifts by the displacement.
+  const OCCURRENCES = 3;
+  let keepDates = [];
   let modifiedDates = [];
   let shiftedWeekdays = null;
   let originalWeekdaysLabel = '';
   let modifiedWeekdaysLabel = '';
-
-  // Highlight every future occurrence that lands within the 28-day calendar grid.
-  const gridEnd = addDays(getMondayOfWeek(todayStr()), 27);
+  const interval = Math.max(1, task.frequencyDays ?? 1);
 
   if (recType === 'weekdays') {
     const origWd = (task.weekdays ?? []).slice();
@@ -5658,39 +5683,26 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
     const full = localeWeekdayNamesAbbr();
     originalWeekdaysLabel = origSorted.slice().sort(compareWeekdaysMonFirst).map(d => full[d]).join(' & ');
     modifiedWeekdaysLabel = modSorted.slice().sort(compareWeekdaysMonFirst).map(d => full[d]).join(' & ');
-    originalDates = weekdayOccurrencesAfterToday(origSorted, gridEnd);
-    modifiedDates = weekdayOccurrencesAfterToday(modSorted, gridEnd);
+    keepDates     = weekdayOccurrencesAfterToday(origSorted, OCCURRENCES);
+    modifiedDates = weekdayOccurrencesAfterToday(modSorted, OCCURRENCES);
   } else {
-    const interval = task.frequencyDays ?? 1;
-    originalDates = intervalOccurrencesAfterToday(mostRecentDueDate, interval, gridEnd);
-    // Modified: shift each original date by displacement.
-    modifiedDates = originalDates.map(d => addDays(d, displacement));
+    keepDates = intervalOccurrencesAfterToday(mostRecentDueDate, interval, OCCURRENCES);
+    for (let k = 1; k <= OCCURRENCES; k++) modifiedDates.push(addDays(today, interval * k));
   }
-
-  const today = todayStr();
-  const modSet = new Set(modifiedDates);
-
-  // Keep-original future due set: future Original-schedule occurrences after today.
-  // For early case, most_recent_due is itself in the future and worth showing.
-  const keepFutureSet = new Set(originalDates);
-  if (mostRecentDueDate > today) keepFutureSet.add(mostRecentDueDate);
+  if (keepDates.length < OCCURRENCES || modifiedDates.length < OCCURRENCES) return;
 
   // Direction palette.
   const headlineColor   = isLate ? '#a32d2d' : '#2e6b28';
-  const todayCircleBg   = isLate ? '#fde8e8' : '#e8f5e9';
-  const todayCircleEdge = isLate ? '#a32d2d' : '#2e6b28';
-  const todayCircleFg   = isLate ? '#a32d2d' : '#2e6b28';
   const modifyCardBg    = '#f0f7ec';
-  const modifyCardBd    = '#4a8c3f';
   const modifyTitleFg   = '#2e6b28';
   const modifyPillBg    = '#c8e6c9';
   const modifyPillFg    = '#1b5e20';
-  const modifyFutureBg  = '#4a8c3f';
-  const modifyFutureFg  = '#ffffff';
 
-  const deltaText = isLate
-    ? tn('reschedule.deltaLater', displacement)
-    : tn('reschedule.deltaEarlier', Math.abs(displacement));
+  // Pill: how far the modified schedule's next date sits from the original's.
+  const shiftDays = daysBetween(keepDates[0], modifiedDates[0]);
+  const deltaText = shiftDays > 0
+    ? tn('reschedule.deltaLater', shiftDays)
+    : shiftDays < 0 ? tn('reschedule.deltaEarlier', Math.abs(shiftDays)) : '';
 
   const recurrenceSummary = recType === 'weekdays'
     ? originalWeekdaysLabel
@@ -5699,78 +5711,45 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   const formatFullDate = (s) => new Date(s + 'T12:00:00')
     .toLocaleDateString(displayLocale(), { weekday: 'short', month: 'short', day: 'numeric' });
 
-  // Calendar layout: 4 rows, week starts Monday.
-  // Keep card: anchored to missed due (late) or today (early).
-  // Modify card: anchored to today.
-  const WEEKS = 4;
-  const keepStartMonday   = getMondayOfWeek(isLate ? mostRecentDueDate : today);
-  const modifyStartMonday = getMondayOfWeek(today);
+  const keepWhy = recType === 'weekdays'
+    ? escapeHtml(originalWeekdaysLabel)
+    : isLate ? t('reschedule.keep.sameDates')
+             : t('reschedule.keep.todayCountsFor', { date: escapeHtml(formatDateShort(mostRecentDueDate)) });
+  const modifyWhy = recType === 'weekdays'
+    ? escapeHtml(modifiedWeekdaysLabel)
+    : tn('reschedule.modify.fromToday', interval);
 
-  const cellBase = 'font-size:11px;text-align:center;padding:4px 2px;border-radius:6px;line-height:1.8;box-sizing:border-box;';
-  const dayHeaders = ['M','T','W','T','F','S','S']
-    .map(l => `<div style="font-size:9px;color:#cccccc;text-align:center;padding:2px 0;">${l}</div>`)
-    .join('');
+  // "NEXT DUE Sat, Dec 5 · in 5 days" + "Then Sat, Dec 12 · Sat, Dec 19".
+  const renderDatesInWords = (dates, dateColor) => `
+    <div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;margin-top:10px;">
+      <span style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b7c6b;">${t('reschedule.nextDueLabel')}</span>
+      <span style="font-size:19px;font-weight:700;color:${dateColor};">${escapeHtml(formatFullDate(dates[0]))}</span>
+      <span style="font-size:13px;color:#6b7c6b;">${tn('reschedule.inDays', daysBetween(today, dates[0]))}</span>
+    </div>
+    <div style="font-size:12.5px;color:#6b7c6b;margin-top:2px;">${t('reschedule.then', { a: escapeHtml(formatFullDate(dates[1])), b: escapeHtml(formatFullDate(dates[2])) })}</div>`;
 
-  const renderCalendar = ({ startMonday, firstVisible, todayCellHasBg, futureDueSet, futureDueBg, futureDueFg, showMissedDue }) => {
-    const endDate = addDays(startMonday, WEEKS * 7 - 1);
-    const startMonthLbl = new Date(startMonday + 'T12:00:00').toLocaleDateString(displayLocale(), { month: 'short' });
-    const endMonthLbl   = new Date(endDate     + 'T12:00:00').toLocaleDateString(displayLocale(), { month: 'short' });
-    const monthLabel    = startMonthLbl === endMonthLbl ? startMonthLbl : `${startMonthLbl} – ${endMonthLbl}`;
-
-    let cells = '';
-    let cursor = startMonday;
-    for (let i = 0; i < WEEKS * 7; i++) {
-      const day = new Date(cursor + 'T12:00:00').getDate();
-      const isToday      = cursor === today;
-      const isMissedDue  = showMissedDue && isLate && cursor === mostRecentDueDate;
-      const isFutureDue  = futureDueSet.has(cursor) && !isMissedDue && !isToday;
-      const isInvisible  = firstVisible && cursor < firstVisible;
-
-      if (isInvisible) {
-        cells += `<div style="${cellBase}visibility:hidden;">${day}</div>`;
-      } else if (isToday) {
-        const cellBg = todayCellHasBg ? `background:${todayCircleBg};` : '';
-        const circle = `<span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;font-size:11px;font-weight:700;border:1.5px solid ${todayCircleEdge};background:${todayCircleBg};color:${todayCircleFg};">${day}</span>`;
-        cells += `<div style="${cellBase}${cellBg}padding:1px 2px;">${circle}</div>`;
-      } else if (isMissedDue) {
-        cells += `<div style="${cellBase}background:#e8e8e6;color:#999999;font-weight:700;">${day}</div>`;
-      } else if (isFutureDue) {
-        cells += `<div style="${cellBase}background:${futureDueBg};color:${futureDueFg};font-weight:700;">${day}</div>`;
-      } else {
-        cells += `<div style="${cellBase}color:#cccccc;">${day}</div>`;
-      }
-      cursor = addDays(cursor, 1);
+  // Timeline: today at the left edge, the next two occurrences as markers.
+  // Both cards share one scale (timelineSpan), so the markers' offset between
+  // the two cards shows how far apart the choices are.
+  const timelineSpan = Math.max(daysBetween(today, keepDates[1]), daysBetween(today, modifiedDates[1]), 1);
+  const renderTimeline = (dates, markerColor) => {
+    let markers = '';
+    for (let i = 0; i < 2; i++) {
+      const pct = (daysBetween(today, dates[i]) / timelineSpan * 100).toFixed(2);
+      markers += `<div style="position:absolute;top:19px;left:${pct}%;width:16px;height:16px;margin-left:-8px;border-radius:5px;background:${markerColor};"></div>`
+        + `<div style="position:absolute;top:39px;left:${pct}%;transform:translateX(-50%);font-size:10.5px;color:#6b7c6b;white-space:nowrap;">${escapeHtml(formatDateShort(dates[i]))}</div>`;
     }
-
     return `
-      <div style="font-size:10px;color:#bbbbbb;text-align:center;margin-bottom:4px;">${escapeHtml(monthLabel)}</div>
-      <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:1px;">${dayHeaders}</div>
-      <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:1px;">${cells}</div>
-    `;
+      <div style="position:relative;height:54px;margin:12px 22px 0;">
+        <div style="position:absolute;left:-8px;right:-8px;top:26px;height:2px;background:#d8ddd4;border-radius:2px;"></div>
+        <div style="position:absolute;left:-8px;top:0;font-size:10.5px;font-weight:600;color:#1a2e1a;">${t('relativeTime.today')}</div>
+        <div style="position:absolute;left:0;top:19px;width:12px;height:12px;margin-left:-8px;border-radius:50%;background:#ffffff;border:2px solid #1a2e1a;"></div>
+        ${markers}
+      </div>`;
   };
 
-  const keepCalendar = renderCalendar({
-    startMonday:     keepStartMonday,
-    firstVisible:    isLate ? mostRecentDueDate : today,
-    todayCellHasBg:  true,
-    futureDueSet:    keepFutureSet,
-    futureDueBg:     '#e8e8e6',
-    futureDueFg:     '#444444',
-    showMissedDue:   true,
-  });
-
-  const modifyCalendar = renderCalendar({
-    startMonday:     modifyStartMonday,
-    firstVisible:    null,
-    todayCellHasBg:  false,
-    futureDueSet:    modSet,
-    futureDueBg:     modifyFutureBg,
-    futureDueFg:     modifyFutureFg,
-    showMissedDue:   false,
-  });
-
   const cardHtml = `
-    <div style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:hidden;box-sizing:border-box;">
+    <div style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;">
       <div style="display:flex;align-items:center;gap:12px;padding:12px;background:#f7f8f6;border-radius:12px;margin-bottom:16px;">
         <div style="width:44px;height:44px;border-radius:10px;background:${isLate ? '#fce8e8' : '#e8f5e9'};display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${cfg.icon}</div>
         <div>
@@ -5781,30 +5760,25 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
       <div style="font-size:18px;font-weight:600;color:${headlineColor};text-align:center;margin-bottom:4px;">${isLate ? tn('reschedule.runningLate', absDays) : tn('reschedule.daysEarly', absDays)}</div>
       <div style="font-size:12px;color:#888;text-align:center;margin-bottom:16px;">${t('reschedule.todayIs', { date: formatFullDate(today) })}</div>
       <div data-action="reschedule-keep-original" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" data-direction="${isLate ? 'late' : 'early'}" data-days="${absDays}" style="background:#f7f8f6;border:1px solid #d8ddd4;border-radius:14px;padding:14px;cursor:pointer;margin-bottom:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <div style="font-size:14px;font-weight:600;color:#4a5e4a;">${t('reschedule.keepOriginal.title')}</div>
           <div style="font-size:20px;font-weight:300;color:#aaaaaa;line-height:1;">›</div>
         </div>
-        ${keepCalendar}
-        <div style="display:flex;gap:10px;margin-top:8px;flex-wrap:wrap;">
-          ${isLate ? `<div style="display:flex;align-items:center;gap:4px;font-size:10px;color:#888;"><div style="width:8px;height:8px;border-radius:2px;background:#fce8e8;border:1px solid #f09595;"></div>${t('reschedule.legend.missed')}</div>` : ''}
-          <div style="display:flex;align-items:center;gap:4px;font-size:10px;color:#888;"><div style="width:8px;height:8px;border-radius:50%;border:1.5px solid ${todayCircleEdge};"></div>${t('relativeTime.today')}</div>
-          <div style="display:flex;align-items:center;gap:4px;font-size:10px;color:#888;"><div style="width:8px;height:8px;border-radius:2px;background:#d8ddd4;"></div>${t('reschedule.legend.nextOccurrences')}</div>
-        </div>
+        <div style="font-size:12px;color:#6b7c6b;margin-top:2px;">${keepWhy}</div>
+        ${renderDatesInWords(keepDates, '#1a2e1a')}
+        ${renderTimeline(keepDates, '#444444')}
       </div>
-      <div data-action="reschedule-modify" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" data-direction="${isLate ? 'late' : 'early'}" data-days="${absDays}" style="background:${modifyCardBg};border:2px solid #4a8c3f;border-radius:14px;padding:14px;cursor:pointer;margin-bottom:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <div data-action="reschedule-modify" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" data-direction="${isLate ? 'late' : 'early'}" data-days="${absDays}" style="background:${modifyCardBg};border:2px solid #4a8c3f;border-radius:14px;padding:14px;cursor:pointer;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <div style="font-size:14px;font-weight:700;color:${modifyTitleFg};">${t('reschedule.acceptModified.title')}</div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <div style="background:${modifyPillBg};color:${modifyPillFg};font-size:12px;font-weight:500;padding:2px 8px;border-radius:20px;">${deltaText}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            ${deltaText ? `<div style="background:${modifyPillBg};color:${modifyPillFg};font-size:12px;font-weight:500;padding:2px 8px;border-radius:20px;white-space:nowrap;">${deltaText}</div>` : ''}
             <div style="font-size:20px;font-weight:300;color:#2e6b28;line-height:1;">›</div>
           </div>
         </div>
-        ${modifyCalendar}
-        <div style="display:flex;gap:10px;margin-top:8px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:4px;font-size:10px;color:#888;"><div style="width:8px;height:8px;border-radius:50%;border:1.5px solid ${todayCircleEdge};"></div>${t('relativeTime.today')}</div>
-          <div style="display:flex;align-items:center;gap:4px;font-size:10px;color:#888;"><div style="width:8px;height:8px;border-radius:2px;background:#4a8c3f;"></div>${t('reschedule.legend.nextOccurrences')}</div>
-        </div>
+        <div style="font-size:12px;color:${modifyTitleFg};margin-top:2px;">${modifyWhy}</div>
+        ${renderDatesInWords(modifiedDates, modifyTitleFg)}
+        ${renderTimeline(modifiedDates, '#4a8c3f')}
       </div>
     </div>`;
 
@@ -5815,11 +5789,19 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   overlay.id = 'reschedule-overlay';
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;overflow:hidden;';
 
-  // Stash recurrence shift data so the action handler can apply it without
-  // recomputing.
-  overlay.dataset.modifiedFirstDate = modifiedDates[0] ?? '';
+  // Stash what each choice must write so the action handler can apply it
+  // without recomputing. markTaskDone has already set lastDone = today, so:
+  //   interval — the default next due IS the modified schedule (today +
+  //     interval): Modify writes nothing; Keep pins the original rhythm's next
+  //     date via next_due_override.
+  //   weekdays — the default next due IS the original weekday set: Keep writes
+  //     nothing; Modify writes the shifted weekdays + their first date.
   if (recType === 'weekdays' && shiftedWeekdays) {
+    overlay.dataset.modifiedFirstDate = modifiedDates[0] ?? '';
     overlay.dataset.modifiedWeekdays = JSON.stringify(shiftedWeekdays);
+  } else {
+    overlay.dataset.modifiedFirstDate = '';
+    overlay.dataset.keepFirstDate = keepDates[0] ?? '';
   }
 
   overlay.innerHTML = cardHtml;
@@ -8635,8 +8617,16 @@ async function handleEvent(e) {
       const direction = target.dataset.direction ?? null;
       const daysOffset = Number(target.dataset.days ?? 0);
       const recurrenceType = getTask(plantId, taskId)?.recurrenceType ?? 'interval';
+      const keepFirstDate = document.getElementById('reschedule-overlay')?.dataset.keepFirstDate || null;
       closeReschedulePrompt();
       if (action === 'reschedule-keep-original') {
+        // Interval: markTaskDone re-anchored the schedule to today, so keeping
+        // the original rhythm means pinning its next date. Completing on that
+        // date then continues the rhythm (lastDone + interval).
+        if (keepFirstDate && recurrenceType === 'interval') {
+          await updateTask(plantId, taskId, { nextDueOverride: keepFirstDate });
+          renderApp();
+        }
         posthog.capture('schedule_adjusted', {
           choice: 'original',
           direction,

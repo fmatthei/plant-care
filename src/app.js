@@ -3136,7 +3136,23 @@ async function deleteOldestPlantPhoto(plantId) {
   await deletePlantPhoto(data[0]);
 }
 
+// True while a note save (or the cap sheet's "Delete oldest and save") is
+// running. Set synchronously before the first await, so a double tap or a
+// second Enter can't start a parallel save (duplicate notes, two uploads, or
+// two oldest photos deleted).
+let noteSaveInFlight = false;
+
 async function runSaveNoteFlow(plantId) {
+  if (noteSaveInFlight) return;
+  noteSaveInFlight = true;
+  try {
+    await runSaveNoteFlowInner(plantId);
+  } finally {
+    noteSaveInFlight = false;
+  }
+}
+
+async function runSaveNoteFlowInner(plantId) {
   console.log('[saveNote] ENTER', { plantId, sheetData: state.sheetData, isSaving });
   const textEl = document.getElementById('sheet-note-text');
   const text = (textEl?.value ?? state.sheetData?.pendingText ?? '').trim();
@@ -3156,6 +3172,11 @@ async function runSaveNoteFlow(plantId) {
     previewUrl: pendingPhoto?.previewUrl,
   });
 
+  // Show "Saving…" right away (before the cap check's network call), so the
+  // button can't be tapped again while we wait.
+  const saveBtn = document.querySelector('#sheet [data-action="sheet-save-note"]');
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = t('notes.saving'); }
+
   // Photo cap check before upload
   if (pendingPhoto) {
     const count = await countPlantPhotos(plantId);
@@ -3167,15 +3188,15 @@ async function runSaveNoteFlow(plantId) {
     }
   }
 
-  const saveBtn = document.querySelector('#sheet [data-action="sheet-save-note"]');
-  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = t('notes.saving'); }
-
+  let uploadedPath = null;   // storage object to remove if a later step fails
+  let savedNoteId  = null;   // note row to roll back if the photo row fails
   try {
     let photoUrl = null;
     if (pendingPhoto) {
       console.log('[saveNote] uploading photo to storage…');
       const upRes = await uploadPlantPhoto(pendingPhoto.blob, plantId);
       photoUrl = upRes.publicUrl;
+      uploadedPath = upRes.path;
       console.log('[saveNote] upload OK', { path: upRes.path, publicUrl: photoUrl });
       posthog.capture('photo_added', { plant_id: plantId });
     } else {
@@ -3189,7 +3210,7 @@ async function runSaveNoteFlow(plantId) {
     const newNote = await addNote(plantId, text, null, photoUrl, isDefaultPhoto);
     console.log('[saveNote] addNote returned', { newNote });
     if (!newNote) throw new Error('Note insert failed');
-    posthog.capture('note_added', { plant_id: plantId, has_photo: !!photoUrl, is_default_photo: isDefaultPhoto });
+    savedNoteId = newNote.id;
 
     if (photoUrl && newNote.id) {
       console.log('[saveNote] inserting plant_photos row', { plantId, noteId: newNote.id, photoUrl });
@@ -3197,9 +3218,14 @@ async function runSaveNoteFlow(plantId) {
         .from('plant_photos')
         .insert({ plant_id: plantId, note_id: newNote.id, storage_url: photoUrl });
       console.log('[saveNote] plant_photos insert response', ppRes);
+      // Without this row the photo would count toward the cap but be invisible
+      // to Manage Photos and every delete path — so treat it as a failed save.
+      if (ppRes.error) throw ppRes.error;
     } else {
       console.log('[saveNote] skipping plant_photos insert', { photoUrl, newNoteId: newNote.id });
     }
+
+    posthog.capture('note_added', { plant_id: plantId, has_photo: !!photoUrl, is_default_photo: isDefaultPhoto });
 
     if (pendingPhoto?.previewUrl) URL.revokeObjectURL(pendingPhoto.previewUrl);
     state.sheetData.pendingPhoto = null;
@@ -3219,6 +3245,22 @@ async function runSaveNoteFlow(plantId) {
     console.log('[saveNote] DONE');
   } catch (err) {
     console.error('[saveNote] FAILED', err);
+    // Undo the steps that did land, so a retry starts clean: no orphan file in
+    // storage, no note whose photo can't be managed. The sheet keeps the photo
+    // and caption, so tapping Save again retries the whole thing.
+    if (savedNoteId) {
+      const { error: rbErr } = await supabaseClient
+        .from('notes')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', savedNoteId);
+      if (rbErr) console.error('[saveNote] rollback note error:', rbErr);
+      notes = notes.filter(n => n.id !== savedNoteId);
+      loadActivityFeed();
+    }
+    if (uploadedPath) {
+      const { error: rmErr } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove([uploadedPath]);
+      if (rmErr) console.error('[saveNote] rollback storage error:', rmErr);
+    }
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = t('auth.reset.save'); }
     showToast(t('menu.toast.couldNotSaveTapRetry'));
   }
@@ -8181,15 +8223,19 @@ async function handleSaveNewTask() {
     .single();
 
   if (error) {
+    // Don't add a task that was never saved (it would vanish on reload and every
+    // later edit would silently match zero rows). Keep the sheet open so the
+    // user can tap Add Task again.
     console.error('handleSaveNewTask: Supabase insert error:', error);
-  } else {
-    posthog.capture('task_created', { plant_id: pid, task_type: type });
-    if (!isOnboardingTaskSave && currentMemberId) {
-      localStorage.setItem(`calendar_card_triggered_${currentMemberId}`, '1');
-    }
+    showToast(t('menu.toast.couldNotSavePleaseRetry'));
+    return;
+  }
+  posthog.capture('task_created', { plant_id: pid, task_type: type });
+  if (!isOnboardingTaskSave && currentMemberId) {
+    localStorage.setItem(`calendar_card_triggered_${currentMemberId}`, '1');
   }
 
-  const taskId = inserted?.id ?? uid();
+  const taskId = inserted.id;
 
   const newTask = {
     id: taskId,
@@ -9529,8 +9575,18 @@ async function handleEvent(e) {
     }
 
     case 'photo-cap-delete-oldest': {
+      // A double tap here used to delete the two oldest photos. Block re-entry
+      // while the delete runs; runSaveNoteFlow then takes over the same guard
+      // (no await in between, so nothing can slip in).
+      if (noteSaveInFlight) break;
+      noteSaveInFlight = true;
+      target.disabled = true;
       const pid = target.dataset.plant;
-      await deleteOldestPlantPhoto(pid);
+      try {
+        await deleteOldestPlantPhoto(pid);
+      } finally {
+        noteSaveInFlight = false;
+      }
       // Resume the save flow with the original plantId + preserved sheetData
       renderAddNoteSheet(pid);
       // Auto-trigger save since the user already committed

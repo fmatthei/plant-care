@@ -2390,13 +2390,35 @@ function notifyPush(payload) {
   }).catch(() => {});
 }
 
+// Completions still being saved, keyed by task id: { promise, undone, careLogId }.
+// A per-task guard (not the global isSaving flag) so completing two different
+// tasks in quick succession saves both, a repeat tap on the same task is
+// ignored, and Undo can wait for the save it is reversing.
+const pendingCompletions = new Map();
+
+// Marks a task done. The in-memory update happens synchronously (callers render
+// right after calling), then both DB writes run in parallel. Resolves true once
+// saved; on failure the change is rolled back in memory and in the DB, the
+// screen is re-rendered and an error toast is shown, and it resolves false.
 async function markTaskDone(plantId, taskId) {
-  if (isSaving) return;
-  isSaving = true;
-  try {
+  if (pendingCompletions.has(taskId)) return false;
   const plant = getPlant(plantId);
   const task = plant?.tasks.find(t => t.id === taskId);
-  if (!task) return;
+  if (!task) return false;
+
+  const completion = { undone: false, careLogId: null };
+  completion.promise = saveTaskCompletion(plant, task, completion);
+  pendingCompletions.set(taskId, completion);
+  try {
+    return await completion.promise;
+  } finally {
+    pendingCompletions.delete(taskId);
+  }
+}
+
+async function saveTaskCompletion(plant, task, completion) {
+  const plantId = plant.id;
+  const taskId = task.id;
 
   // Capture pre-mark-done schedule so we can prompt to reschedule if the
   // completion is off the original due date. Skip one-off tasks entirely.
@@ -2412,6 +2434,15 @@ async function markTaskDone(plantId, taskId) {
   // (shifted weekdays, moved yearly anchor), so snapshot it for undo as well.
   const preCompletionRecurrence = preRecType !== 'one-off' ? taskRecurrenceJson(task) : null;
 
+  // In-memory values to put back if the save fails.
+  const rollback = {
+    lastDone:                     task.lastDone,
+    nextDueOverride:              task.nextDueOverride,
+    preCompletionLastDone:        task.preCompletionLastDone,
+    preCompletionNextDueOverride: task.preCompletionNextDueOverride,
+    preCompletionRecurrence:      task.preCompletionRecurrence,
+  };
+
   task.lastDone = todayStr();
   task.nextDueOverride = null; // clear any manual override when marking done
   task.preCompletionLastDone = preCompletionLastDone;
@@ -2421,69 +2452,111 @@ async function markTaskDone(plantId, taskId) {
   const taskCfg = getTaskConfig(task);
   // #434: attribute the completion to the actual actor (the logged-in member),
   // not the task's assigned owner. Assignment (task.owner) is unchanged.
-  plant.careLog.unshift({
-    id: uid(),
+  const logEntry = {
+    id: uid(), // replaced with the real care_log row id once the insert lands
     date: todayStr(),
     createdAt: new Date().toISOString(),
     author: activeUser,
     taskId: task.id,
     taskName: taskCfg.name,
     taskType: taskCfg.type,
-  });
+  };
+  plant.careLog.unshift(logEntry);
 
   plant.careLog = plant.careLog.slice(0, 50);
 
-  await supabaseClient
-    .from('tasks')
-    .update({
-      last_done: todayStr(),
-      next_due_override: null,
-      pre_completion_last_done: preCompletionLastDone,
-      pre_completion_next_due_override: preCompletionOverride,
-      pre_completion_recurrence: preCompletionRecurrence,
-    })
-    .eq('id', taskId)
-    .then(({ error }) => { if (error) console.error('markTaskDone task update error:', error); });
-  await supabaseClient
-    .from('care_log')
-    .insert({
-      plant_id:            plantId,
-      task_id:             taskId,
-      household_member_id: currentMemberId,
-      task_name:           taskCfg.name,
-      task_type:           taskCfg.type,
-      date:                todayStr(),
-    })
-    .then(({ error }) => {
-      if (error) { console.error('markTaskDone care_log insert error:', error); return; }
-      posthog.capture('task_completed', {
-        plant_id:  plantId,
-        task_type: task.type,
-        task_name: task.name,
-      });
+  // The two writes are independent, so run them in parallel. The insert returns
+  // its row id so Undo can delete exactly this entry and nothing else.
+  const [taskRes, logRes] = await Promise.all([
+    supabaseClient
+      .from('tasks')
+      .update({
+        last_done: todayStr(),
+        next_due_override: null,
+        pre_completion_last_done: preCompletionLastDone,
+        pre_completion_next_due_override: preCompletionOverride,
+        pre_completion_recurrence: preCompletionRecurrence,
+      })
+      .eq('id', taskId),
+    supabaseClient
+      .from('care_log')
+      .insert({
+        plant_id:            plantId,
+        task_id:             taskId,
+        household_member_id: currentMemberId,
+        task_name:           taskCfg.name,
+        task_type:           taskCfg.type,
+        date:                todayStr(),
+      })
+      .select('id')
+      .single(),
+  ]);
 
-      // #370: only notify once the care_log row is confirmed written, so a
-      // recipient tapping the push always finds the entry in Recent Activity.
-      fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-care-log`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify({
-          event_type:      'task_done',
-          care_log_id:     null,
-          plant_name:      plant.name,
-          task_name:       taskCfg.name,
-          task_type:       taskCfg.type,
-          actor_name:      activeUser,
-          actor_member_id: currentMemberId,
-          household_id:    householdId,
-        }),
-      }).catch(() => {});
-    });
+  if (taskRes.error || logRes.error) {
+    if (taskRes.error) console.error('markTaskDone task update error:', taskRes.error);
+    if (logRes.error)  console.error('markTaskDone care_log insert error:', logRes.error);
+
+    // Undo whichever write did land, so the DB matches the pre-completion state.
+    if (!taskRes.error) {
+      supabaseClient.from('tasks').update({
+        last_done: rollback.lastDone ?? null,
+        next_due_override: rollback.nextDueOverride ?? null,
+        pre_completion_last_done: rollback.preCompletionLastDone ?? null,
+        pre_completion_next_due_override: rollback.preCompletionNextDueOverride ?? null,
+        pre_completion_recurrence: rollback.preCompletionRecurrence ?? null,
+      }).eq('id', taskId)
+        .then(({ error }) => { if (error) console.error('markTaskDone rollback task error:', error); });
+    }
+    if (!logRes.error && logRes.data?.id) {
+      supabaseClient.from('care_log').delete().eq('id', logRes.data.id)
+        .then(({ error }) => { if (error) console.error('markTaskDone rollback care_log error:', error); });
+    }
+
+    // If the user already tapped Undo, memory is already restored — leave it.
+    if (!completion.undone) {
+      Object.assign(task, rollback);
+      const i = plant.careLog.indexOf(logEntry);
+      if (i !== -1) plant.careLog.splice(i, 1);
+      renderApp();
+      showToast(t('menu.toast.couldNotSavePleaseRetry'));
+    }
+    return false;
+  }
+
+  logEntry.id = logRes.data.id;
+  completion.careLogId = logRes.data.id;
+
+  posthog.capture('task_completed', {
+    plant_id:  plantId,
+    task_type: task.type,
+    task_name: task.name,
+  });
+
+  // #370: only notify once the care_log row is confirmed written, so a
+  // recipient tapping the push always finds the entry in Recent Activity.
+  fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-care-log`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+    },
+    body: JSON.stringify({
+      event_type:      'task_done',
+      care_log_id:     null,
+      plant_name:      plant.name,
+      task_name:       taskCfg.name,
+      task_type:       taskCfg.type,
+      actor_name:      activeUser,
+      actor_member_id: currentMemberId,
+      household_id:    householdId,
+    }),
+  }).catch(() => {});
 
   loadActivityFeed().then(() => { if (state.view === 'home') renderHome(); });
+
+  // Undo was tapped while this was saving: Undo reverses it, so don't ask
+  // about rescheduling a completion that no longer exists.
+  if (completion.undone) return true;
 
   if (preDueDate) {
     const displacement = daysBetween(preDueDate, todayStr());
@@ -2493,9 +2566,7 @@ async function markTaskDone(plantId, taskId) {
       showReschedulePrompt(plantId, taskId, displacement, preDueDate);
     }
   }
-  } finally {
-    isSaving = false;
-  }
+  return true;
 }
 
 // The tasks.recurrence JSONB shape for a task's in-memory recurrence fields.
@@ -2545,22 +2616,37 @@ async function undoMarkTaskDone(plantId, taskId) {
     dbRestore.recurrence = restoreRecurrence;
   }
 
-  // Remove the most recent care log entry for this task (today's entry)
-  const idx = plant.careLog.findIndex(e => e.taskId === taskId && e.date === todayStr());
-  if (idx !== -1) plant.careLog.splice(idx, 1);
+  // Remove the most recent completion entry for this task today (newest first).
+  // Skips are separate entries and stay.
+  const idx = plant.careLog.findIndex(e => e.taskId === taskId && e.date === todayStr() && e.taskType !== 'skipped');
+  const removedEntry = idx !== -1 ? plant.careLog.splice(idx, 1)[0] : null;
 
-  await supabaseClient
-    .from('tasks')
-    .update(dbRestore)
-    .eq('id', taskId)
-    .then(({ error }) => { if (error) console.error('undoMarkTaskDone task update error:', error); });
-  await supabaseClient
-    .from('care_log')
-    .delete()
-    .eq('plant_id', plantId)
-    .eq('task_id', taskId)
-    .eq('date', todayStr())
-    .then(({ error }) => { if (error) console.error('undoMarkTaskDone care_log delete error:', error); });
+  // If the completion is still saving, wait for it. Memory is already restored
+  // above, so the screen updates immediately; only the DB work waits.
+  const pending = pendingCompletions.get(taskId);
+  if (pending) {
+    pending.undone = true;
+    const saved = await pending.promise;
+    if (!saved) return; // the save failed and already rolled back its DB writes
+  }
+  const careLogId = pending?.careLogId ?? removedEntry?.id ?? null;
+
+  await Promise.all([
+    supabaseClient
+      .from('tasks')
+      .update(dbRestore)
+      .eq('id', taskId)
+      .then(({ error }) => { if (error) console.error('undoMarkTaskDone task update error:', error); }),
+    // Delete only this completion's row, by id — never every row for the task
+    // today, which would also remove skips and other members' entries.
+    careLogId
+      ? supabaseClient
+          .from('care_log')
+          .delete()
+          .eq('id', careLogId)
+          .then(({ error }) => { if (error) console.error('undoMarkTaskDone care_log delete error:', error); })
+      : Promise.resolve(console.error('undoMarkTaskDone: no care_log id for task', taskId)),
+  ]);
 }
 
 async function reassignTask(plantId, taskId) {

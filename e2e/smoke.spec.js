@@ -6,17 +6,19 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const QA_EMAIL = 'qa-bot@plantcare.test';
-const QA_PASSWORD = 'QaBot2026!Test';
 const QA_TASK_ID = '0b0b6473-98a6-45ad-a068-c0da16e9e182';   // "Watering (Example)" on QA Fern 6, overdue
 
 const env = Object.fromEntries(
   readFileSync(join(__dirname, '..', '.env'), 'utf8')
     .split(/\r?\n/)
-    .filter((l) => /^\s*VITE_SUPABASE_/.test(l))
+    .filter((l) => /^\s*(VITE_SUPABASE_|QA_)/.test(l))
     .map((l) => l.split('=').map((s) => s.trim()))
     .map(([k, ...v]) => [k, v.join('=').replace(/^["']|["']$/g, '')]),
 );
+// The QA sign-in lives only in the git-ignored .env (QA_EMAIL / QA_PASSWORD).
+const QA_EMAIL = env.QA_EMAIL;
+const QA_PASSWORD = env.QA_PASSWORD;
+if (!QA_EMAIL || !QA_PASSWORD) throw new Error('Set QA_EMAIL and QA_PASSWORD in .env');
 const SUPABASE_URL = env.VITE_SUPABASE_URL;
 const ANON_KEY = env.VITE_SUPABASE_ANON_KEY;
 

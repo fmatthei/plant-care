@@ -1337,15 +1337,12 @@ function getTaskConfig(task) {
 // `payload` carries an event_type discriminator ('task_done' | 'note_added' |
 // 'task_reassigned') plus the fields that event needs. Recipient resolution and
 // actor/owner exclusion happen server-side, keyed on household_member_id.
+// functions.invoke sends the signed-in user's token: the function checks the
+// caller belongs to the household and works out the actor itself.
 function notifyPush(payload) {
-  fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-care-log`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-    },
-    body: JSON.stringify({ household_id: householdId, ...payload }),
-  }).catch(() => {});
+  supabaseClient.functions
+    .invoke('notify-care-log', { body: { household_id: householdId, ...payload } })
+    .catch(() => {});
 }
 
 // Completions still being saved, keyed by task id: { promise, undone, careLogId }.
@@ -1492,23 +1489,14 @@ async function saveTaskCompletion(plant, task, completion) {
 
   // #370: only notify once the care_log row is confirmed written, so a
   // recipient tapping the push always finds the entry in Recent Activity.
-  fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/notify-care-log`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-    },
-    body: JSON.stringify({
-      event_type:      'task_done',
-      care_log_id:     null,
-      plant_name:      plant.name,
-      task_name:       taskCfg.name,
-      task_type:       taskCfg.type,
-      actor_name:      activeUser,
-      actor_member_id: currentMemberId,
-      household_id:    householdId,
-    }),
-  }).catch(() => {});
+  notifyPush({
+    event_type:      'task_done',
+    plant_name:      plant.name,
+    task_name:       taskCfg.name,
+    task_type:       taskCfg.type,
+    actor_name:      activeUser,
+    actor_member_id: currentMemberId,
+  });
 
   loadActivityFeed().then(() => { if (state.view === 'home') renderHome(); });
 
@@ -2699,9 +2687,9 @@ function renderHomeDueToday() {
     html += `<div class="activity-row home-due-today-row attention-row ${urgencyRowCls}" data-action="${rowAction}" data-plant="${plant.id}" data-task="${task.id}">
       ${plant.photoUrl
         ? plantIconImgHtml(plant.photoUrl, 26, '8px')
-        : `<span style="width:26px;height:26px;border-radius:8px;background:#eef2ee;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:16px;line-height:1;">${plant.emoji}</span>`}
+        : `<span style="width:26px;height:26px;border-radius:8px;background:#eef2ee;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:16px;line-height:1;">${escapeHtml(plant.emoji)}</span>`}
       <span style="width:1px;height:28px;background:rgba(0,0,0,0.12);flex-shrink:0;"></span>
-      <span class="activity-icon">${cfg.icon}</span>
+      <span class="activity-icon">${escapeHtml(cfg.icon)}</span>
       <span class="home-due-today-info">
         <span class="home-due-today-task">${escapeHtml(cfg.name)}</span>
         ${subtitleHtml}
@@ -2758,9 +2746,9 @@ function renderCaringDoneToday() {
     const ownerColor   = ownerMember?.color ?? '#888';
     const ownerInitial = avatarInitial(actorName);
     html += `<div class="activity-row home-due-today-row attention-row" data-action="caring-open-edit-task" data-plant="${plant.id}" data-task="${task.id}" style="background:#fff;border-color:#e8ece6;">
-      <span style="width:26px;height:26px;border-radius:8px;background:#eaf3de;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:16px;line-height:1;">${plant.emoji}</span>
+      <span style="width:26px;height:26px;border-radius:8px;background:#eaf3de;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:16px;line-height:1;">${escapeHtml(plant.emoji)}</span>
       <span style="width:1px;height:28px;background:#c0dd97;flex-shrink:0;"></span>
-      <span style="width:26px;height:26px;border-radius:8px;background:#eaf3de;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:15px;line-height:1;">${cfg.icon}</span>
+      <span style="width:26px;height:26px;border-radius:8px;background:#eaf3de;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:15px;line-height:1;">${escapeHtml(cfg.icon)}</span>
       <span class="home-due-today-info">
         <span class="home-due-today-task" style="text-decoration:line-through;text-decoration-color:#aab09f;color:#6b7c61;">${escapeHtml(cfg.name)}</span>
         ${subtitleWithOwnerHtml(ownerColor, ownerInitial, `<span style="color:#8a9180;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plant.name)}</span>`, true)}
@@ -2817,7 +2805,7 @@ function renderHomeActivityFeed() {
             : t('activityFeed.careOther', { actor: escapeHtml(item.member), task: escapeHtml(item.taskName), plant: escapeHtml(item.plantName) });
       html += `
       <div class="activity-row activity-row--home${isSkipped ? ' activity-row-skipped' : ''}">
-        <span class="activity-icon${isSkipped ? ' activity-icon-skipped' : ''}">${icon}</span>
+        <span class="activity-icon${isSkipped ? ' activity-icon-skipped' : ''}">${escapeHtml(icon)}</span>
         <span class="activity-text">${text}</span>
         <span class="activity-home-thumb-slot"></span>
         <span class="activity-time">${time}</span>
@@ -3179,7 +3167,7 @@ function renderHome() {
         const extra = dueTasks.length - MAX_ICONS;
         const iconTiles = shown.map(t => {
           const cfg = getTaskConfig(t);
-          return `<span class="plant-card-task-icon">${cfg.icon}</span>`;
+          return `<span class="plant-card-task-icon">${escapeHtml(cfg.icon)}</span>`;
         }).join('');
         const overflowTile = extra > 0
           ? `<span class="plant-card-task-icon plant-card-task-icon--overflow" aria-label="${t('home.moreTasksAria', { n: extra })}">+${extra}</span>`
@@ -3192,7 +3180,7 @@ function renderHome() {
       <div class="plant-card-row">
         ${plant.photoUrl
           ? `<span class="plant-card-emoji">${plantIconImgHtml(plant.photoUrl, 36, '8px')}</span>`
-          : `<span class="plant-card-emoji">${plant.emoji}</span>`}
+          : `<span class="plant-card-emoji">${escapeHtml(plant.emoji)}</span>`}
         <div class="plant-card-meta">
           <div class="plant-card-name">${escapeHtml(plant.name)}</div>
           ${overdueTasks.length === 0 && dueTodayTasks.length === 0 ? lastCareLabel(plant) : ''}
@@ -3412,9 +3400,9 @@ function renderSchedule() {
           <div class="upcoming-card">
             ${plant.photoUrl
               ? plantIconImgHtml(plant.photoUrl, 36, '8px')
-              : `<span class="upcoming-card-emoji-tile">${plant.emoji}</span>`}
+              : `<span class="upcoming-card-emoji-tile">${escapeHtml(plant.emoji)}</span>`}
             <span class="upcoming-card-divider"></span>
-            <span class="upcoming-card-icon">${cfg.icon}</span>
+            <span class="upcoming-card-icon">${escapeHtml(cfg.icon)}</span>
             <span class="home-due-today-info">
               <span style="font-size:13px;font-weight:500;color:#1a1a1a;">${escapeHtml(cfg.name)}</span>
               ${subtitleWithOwnerHtml(ownerColor, ownerInitial, `<span class="home-due-today-plant">${escapeHtml(plant.name)}</span>`)}
@@ -3451,7 +3439,7 @@ function renderPlantDetail(plantId) {
     <div class="detail-header-title" data-action="open-edit-plant" data-plant="${plant.id}" role="button" aria-label="${t('plantDetail.aria.editPlant')}">
       ${plant.photoUrl
         ? plantIconImgHtml(plant.photoUrl, 30, '50%')
-        : `<span class="detail-header-emoji-circle">${plant.emoji}</span>`}
+        : `<span class="detail-header-emoji-circle">${escapeHtml(plant.emoji)}</span>`}
       <div class="detail-header-name-row">
         <span class="detail-header-name">${escapeHtml(plant.name)}</span>
         <span class="header-edit-chevron-icon" aria-hidden="true">${CHEVRON_RIGHT_SVG}</span>
@@ -3652,7 +3640,7 @@ function buildHouseholdActivityContent() {
         <div class="upcoming-card">
           ${plantTileHtml}
           <span class="upcoming-card-divider"></span>
-          <span class="upcoming-card-icon${isSkipped ? ' activity-icon-skipped' : ''}">${taskIcon}</span>
+          <span class="upcoming-card-icon${isSkipped ? ' activity-icon-skipped' : ''}">${escapeHtml(taskIcon)}</span>
           <span class="home-due-today-info">
             <span style="font-size:13px;font-weight:500;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(titleText)}</span>
             <span class="home-due-today-plant${isSkipped ? ' activity-sub-skipped' : ''}">${escapeHtml(subtitleText)}</span>
@@ -3883,7 +3871,7 @@ function renderSummaryTab(plant) {
         const rowAction   = d < 0 ? 'caring-overdue-row-tap' : 'edit-task';
         const urgencyCls  = d < 0 ? 'attention-row--overdue' : 'attention-row--duetoday';
         html += `<div class="attention-row ${urgencyCls}" style="margin:0 0 8px;display:flex;align-items:center;gap:10px;border-radius:12px;padding:10px 12px;cursor:pointer;" data-action="${rowAction}" data-plant="${escapeHtml(plant.id)}" data-task="${escapeHtml(task.id)}">
-          <span style="width:36px;height:36px;background:#eef3eb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">${cfg.icon}</span>
+          <span style="width:36px;height:36px;background:#eef3eb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">${escapeHtml(cfg.icon)}</span>
           <span style="width:1px;height:28px;background:rgba(0,0,0,0.12);flex-shrink:0;"></span>
           <span style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
             <span style="font-size:13px;font-weight:500;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cfg.name)}</span>
@@ -3978,7 +3966,7 @@ function renderSummaryTab(plant) {
           <span style="font-size:10px;color:#7a8a7a;line-height:1.1;">${escapeHtml(dayAbbr)}</span>
         </div>
         <span style="width:1px;height:28px;background:rgba(0,0,0,0.12);flex-shrink:0;"></span>
-        <span style="width:36px;height:36px;background:#f0f0f0;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">${cfg.icon}</span>
+        <span style="width:36px;height:36px;background:#f0f0f0;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">${escapeHtml(cfg.icon)}</span>
         <span style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
           <span style="font-size:13px;font-weight:500;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cfg.name)}</span>
           ${subtitleWithOwnerHtml(ownerColor, ownerInit, `<span style="font-size:11px;color:#8a8d86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(recurrenceLabel(task, RECURRENCE_VERBOSE_OPTS))}</span>`)}
@@ -4032,9 +4020,9 @@ function renderSummaryTab(plant) {
               : t('activityFeed.careOther', { actor: author, task: e.taskName ?? t('home.careFallback'), plant: plant.name });
         const isDoneToday = !isSkipped && e.date === today;
         const tileHtml    = isSkipped
-          ? `<span class="activity-icon-skipped" style="width:40px;height:40px;background:#f4f6f2;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${icon}</span>`
+          ? `<span class="activity-icon-skipped" style="width:40px;height:40px;background:#f4f6f2;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(icon)}</span>`
           : isDoneToday
-            ? `<span style="width:40px;height:40px;background:#eaf3de;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${icon}</span>`
+            ? `<span style="width:40px;height:40px;background:#eaf3de;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(icon)}</span>`
             : activityTaskTileHtml(tType, icon);
         const actionsHtml = isDoneToday
           ? `<button data-action="summary-carelog-add-note" data-plant="${escapeHtml(plant.id)}" style="width:30px;height:30px;border-radius:50%;border:0.5px solid #dde0d9;background:#f4f6f2;display:inline-flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;cursor:pointer;padding:0;" aria-label="${t('home.aria.addNote')}"><svg viewBox="0 0 16 16" fill="none" stroke="#8a9180" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="M11 2l3 3-8 8H3v-3l8-8z"/></svg></button>
@@ -4205,7 +4193,7 @@ function renderNotesTab(plant) {
         <span class="upcoming-date-num">${dayNum}</span>
       </div>
       <div class="upcoming-card">
-        <span class="upcoming-card-emoji-tile" style="background:#eef1e8;">${plant.emoji}</span>
+        <span class="upcoming-card-emoji-tile" style="background:#eef1e8;">${escapeHtml(plant.emoji)}</span>
         <span class="upcoming-card-divider"></span>
         <div class="notes-tab-body">${escapeHtml(note.note)}</div>
         ${photoThumbHtml}
@@ -4286,7 +4274,7 @@ function renderCareLogTab(plant) {
 
 function activityTaskTileHtml(taskType, icon) {
   const t = String(taskType ?? '').toLowerCase().replace(/[^a-z]/g, '') || 'custom';
-  return `<span style="width:40px;height:40px;background:var(--${t}-bg, #f4f6f2);border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${icon}</span>`;
+  return `<span style="width:40px;height:40px;background:var(--${t}-bg, #f4f6f2);border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(icon)}</span>`;
 }
 
 function renderCareLogNewRow(entry, plant) {
@@ -4313,7 +4301,7 @@ function renderCareLogNewRow(entry, plant) {
   }
 
   const iconTileHtml = isSkipped
-    ? `<span class="activity-icon-skipped" style="width:40px;height:40px;background:#f4f6f2;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${taskIcon}</span>`
+    ? `<span class="activity-icon-skipped" style="width:40px;height:40px;background:#f4f6f2;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(taskIcon)}</span>`
     : activityTaskTileHtml(taskType, taskIcon);
 
   return `<div class="carelog-new-row${isSkipped ? ' activity-row-skipped' : ''}" data-action="carelog-open-edit-task" data-plant="${escapeHtml(plant.id)}" data-task="${escapeHtml(entry.taskId ?? '')}">
@@ -4389,8 +4377,8 @@ function renderTaskCard(plantId, task, onboardingMode = true) {
       <div class="task-left-bar ${cfg.type}"></div>
       <div class="task-body">
         <div class="task-row1">
-          <span class="task-icon">${cfg.icon}</span>
-          <span class="task-name">${cfg.name}</span>
+          <span class="task-icon">${escapeHtml(cfg.icon)}</span>
+          <span class="task-name">${escapeHtml(cfg.name)}</span>
           ${isPaused ? `<span class="task-paused-badge">${t('taskCard.paused')}</span>` : ''}
           <span class="owner-badge ${escapeHtml(ownerCls)}">${escapeHtml(task.owner ?? '')}</span>
         </div>
@@ -4465,7 +4453,7 @@ function renderTaskRow(plantId, task) {
     : '';
 
   return `<div class="task-row${isPaused ? ' task-row--paused' : ''}" data-action="edit-task" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(task.id)}">
-  <span class="task-row-tile task-row-tile--${escapeHtml(cfg.type)}">${cfg.icon}</span>
+  <span class="task-row-tile task-row-tile--${escapeHtml(cfg.type)}">${escapeHtml(cfg.icon)}</span>
   <span class="task-row-divider"></span>
   <div class="task-row-content">
     <div class="task-row-name">${escapeHtml(cfg.name)}</div>
@@ -4509,7 +4497,7 @@ function renderInstructionsViewerSheet(plantId, taskId) {
 
   openSheet(`
     <div style="display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:0.5px solid #e8ece6;">
-      <span style="width:36px;height:36px;background:#eef3eb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${cfg.icon}</span>
+      <span style="width:36px;height:36px;background:#eef3eb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(cfg.icon)}</span>
       <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
         <div style="font-size:15px;font-weight:600;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cfg.name)}</div>
         <div style="font-size:12px;color:#8a8d86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plant?.name ?? '')}</div>
@@ -4543,7 +4531,7 @@ function openOverdueActionSheet(plantId, taskId) {
 
   openSheet(`
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
-      <span style="width:36px;height:36px;background:#eef3eb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${cfg.icon}</span>
+      <span style="width:36px;height:36px;background:#eef3eb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(cfg.icon)}</span>
       <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
         <div style="font-size:15px;font-weight:600;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cfg.name)}</div>
         <div style="font-size:12px;color:#8a8d86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plant.name)}</div>
@@ -4594,7 +4582,7 @@ function openConfirmCompleteSheet(plantId, task, assignee) {
 
   openSheet(`
     <div style="background:#f4f7f4;border:1px solid #e3e8e3;border-radius:12px;padding:12px 14px;display:flex;align-items:center;gap:12px;margin-bottom:16px;">
-      <span style="width:44px;height:44px;background:#eef3eb;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${cfg.icon}</span>
+      <span style="width:44px;height:44px;background:#eef3eb;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${escapeHtml(cfg.icon)}</span>
       <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
         <div style="font-size:16px;font-weight:600;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cfg.name)} · ${escapeHtml(plant?.name ?? '')}</div>
         <div style="font-size:13px;color:#7a837c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subtitle)}</div>
@@ -4682,7 +4670,7 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
     const yearlyCard = `
       <div style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;">
         <div style="display:flex;align-items:center;gap:12px;padding:12px;background:#f7f8f6;border-radius:12px;margin-bottom:16px;">
-          <div style="width:44px;height:44px;border-radius:10px;background:#e8f5e9;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${cfg.icon}</div>
+          <div style="width:44px;height:44px;border-radius:10px;background:#e8f5e9;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${escapeHtml(cfg.icon)}</div>
           <div>
             <div style="font-size:15px;font-weight:700;color:#1a2e1a;margin:0 0 2px;">${escapeHtml(cfg.name)} · ${escapeHtml(plant.name)}</div>
             <div style="font-size:12px;color:#6b7c6b;">${t('reschedule.yearly.everyYearOn', { anchor: escapeHtml(anchorLabel) })}</div>
@@ -4827,7 +4815,7 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   const cardHtml = `
     <div style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;">
       <div style="display:flex;align-items:center;gap:12px;padding:12px;background:#f7f8f6;border-radius:12px;margin-bottom:16px;">
-        <div style="width:44px;height:44px;border-radius:10px;background:${isLate ? '#fce8e8' : '#e8f5e9'};display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${cfg.icon}</div>
+        <div style="width:44px;height:44px;border-radius:10px;background:${isLate ? '#fce8e8' : '#e8f5e9'};display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${escapeHtml(cfg.icon)}</div>
         <div>
           <div style="font-size:15px;font-weight:700;color:#1a2e1a;margin:0 0 2px;">${escapeHtml(cfg.name)} · ${escapeHtml(plant.name)}</div>
           <div style="font-size:12px;color:#6b7c6b;">${escapeHtml(recurrenceSummary)} · ${t('reschedule.summaryDue', { date: formatDateShort(mostRecentDueDate) })}</div>
@@ -5804,7 +5792,7 @@ function renderEditTaskSheet(plantId, taskId) {
 
   openSheet(`
     <div style="display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:0.5px solid #e8ece6;">
-      <button type="button" class="edit-task-icon-tile" ${isCustom ? `data-action="edit-task-toggle-icon-picker" data-emoji="${escapeHtml(cfg.icon)}"` : ''} style="width:36px;height:36px;background:#eef3eb;border-radius:8px;${isCustom ? 'border:1.5px dashed #a0c0a0;cursor:pointer;' : 'border:none;cursor:default;'}display:flex;align-items:center;justify-content:center;font-size:20px;padding:0;flex-shrink:0;">${cfg.icon}</button>
+      <button type="button" class="edit-task-icon-tile" ${isCustom ? `data-action="edit-task-toggle-icon-picker" data-emoji="${escapeHtml(cfg.icon)}"` : ''} style="width:36px;height:36px;background:#eef3eb;border-radius:8px;${isCustom ? 'border:1.5px dashed #a0c0a0;cursor:pointer;' : 'border:none;cursor:default;'}display:flex;align-items:center;justify-content:center;font-size:20px;padding:0;flex-shrink:0;">${escapeHtml(cfg.icon)}</button>
       <div style="display:flex;flex-direction:column;gap:1px;min-width:0;flex:1;">
         <div style="font-size:15px;font-weight:600;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cfg.name)}</div>
         <div style="font-size:12px;color:#8a8d86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plant?.name ?? '')}</div>
@@ -5900,14 +5888,14 @@ function renderAddTaskStep1(plantId) {
     if (existingIds.has(key)) {
       return `
       <div class="task-type-option task-type-option-disabled">
-        <span class="task-type-icon">${cfg.icon}</span>
+        <span class="task-type-icon">${escapeHtml(cfg.icon)}</span>
         <span class="task-type-name">${escapeHtml(cfg.name)}</span>
         <span class="task-type-assigned">${t('taskSheet.type.added')}</span>
       </div>`;
     }
     return `
       <div class="task-type-option" data-action="add-task-select-type" data-plant="${plantId}" data-type-key="${key}">
-        <span class="task-type-icon">${cfg.icon}</span>
+        <span class="task-type-icon">${escapeHtml(cfg.icon)}</span>
         <span class="task-type-name">${escapeHtml(cfg.name)}</span>
       </div>`;
   }).join('');

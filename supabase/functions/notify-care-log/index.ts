@@ -2,7 +2,8 @@
 // redeploy and the function failed to boot (BOOT_ERROR). 3.6.7 is the version
 // the function ran on before.
 import webpush from 'npm:web-push@3.6.7';
-import { createClient } from 'npm:@supabase/supabase-js@2';
+// Pinned like web-push above; same version as the app and get-calendar-feed.
+import { createClient } from 'npm:@supabase/supabase-js@2.120.0';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -25,21 +26,54 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: CORS_HEADERS });
   }
 
+  if (req.method !== 'POST') {
+    return new Response('method not allowed', { status: 405, headers: CORS_HEADERS });
+  }
+
+  let input: Record<string, unknown>;
+  try {
+    input = await req.json();
+  } catch {
+    return new Response('invalid JSON', { status: 400, headers: CORS_HEADERS });
+  }
   const {
     event_type = 'task_done',
     plant_name,
     task_name,
     task_type,
-    actor_name,
-    actor_member_id,
     recipient_member_id,
     household_id,
-  } = await req.json();
+  } = input as Record<string, string | undefined>;
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
+
+  // 0. Security review 2026-12-01: only a signed-in member of the household may
+  //    send to it. The caller's own member row — not the request body — decides
+  //    the actor, so nobody can send in someone else's name. (The app sends the
+  //    user's token via supabase.functions.invoke; the bare anon key is refused.)
+  const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+  const { data: caller } = token ? await supabase.auth.getUser(token) : { data: null };
+  if (!caller?.user) {
+    return new Response('sign-in required', { status: 401, headers: CORS_HEADERS });
+  }
+  if (typeof household_id !== 'string' || !household_id) {
+    return new Response('household_id required', { status: 400, headers: CORS_HEADERS });
+  }
+  const { data: actor } = await supabase
+    .from('household_members')
+    .select('id, display_name')
+    .eq('household_id', household_id)
+    .eq('user_id', caller.user.id)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (!actor) {
+    return new Response('not a member of this household', { status: 403, headers: CORS_HEADERS });
+  }
+  const actor_member_id = actor.id;
+  const actor_name = actor.display_name;
 
   // 1. Resolve recipient household_member ids per event type. Exclusion and
   //    matching are keyed on household_member_id (not display_name) so members
@@ -47,8 +81,18 @@ Deno.serve(async (req) => {
   let recipientIds: string[];
 
   if (event_type === 'task_reassigned') {
-    // Reassignment notifies ONLY the new owner — not a broadcast.
-    recipientIds = recipient_member_id ? [recipient_member_id] : [];
+    // Reassignment notifies ONLY the new owner — not a broadcast — and only
+    // if that owner is an active member of the same household.
+    const { data: recipient } = recipient_member_id
+      ? await supabase
+          .from('household_members')
+          .select('id')
+          .eq('id', recipient_member_id)
+          .eq('household_id', household_id)
+          .is('deleted_at', null)
+          .maybeSingle()
+      : { data: null };
+    recipientIds = recipient ? [recipient.id] : [];
   } else {
     // task_done + note_added: broadcast to all household members except the actor.
     const { data: members, error: membersError } = await supabase

@@ -233,6 +233,10 @@ const TRANSLATIONS = {
     'auth.error.signOut':                    "Sign out",
     'auth.error.noHousehold':                "Your account isn't associated with a household. Contact your household admin.",
     'auth.error.notMember':                  "You aren't listed as a member of this household.",
+    'load.error.title':                      "Can't connect",
+    'load.error.body':                       "Check your internet connection and try again.",
+    'load.error.retry':                      "Retry",
+    'menu.toast.couldNotLoadPleaseRetry':    "Could not load — please try again",
     'auth.login.emailPlaceholder':           "Email",
     'auth.login.passwordPlaceholder':        "Password",
     'auth.login.showPassword':               "Show password", // #450: toggle aria-label, hidden state
@@ -817,6 +821,10 @@ const TRANSLATIONS = {
     'auth.error.signOut': "Cerrar sesión",
     'auth.error.noHousehold': "Tu cuenta no está asociada a ningún hogar. Contacta al administrador de tu hogar.",
     'auth.error.notMember': "No apareces como miembro de este hogar.",
+    'load.error.title': "Sin conexión",
+    'load.error.body': "Revisa tu conexión a internet e inténtalo de nuevo.",
+    'load.error.retry': "Reintentar",
+    'menu.toast.couldNotLoadPleaseRetry': "No se pudo cargar — inténtalo de nuevo",
     'auth.login.emailPlaceholder': "Email",
     'auth.login.passwordPlaceholder': "Contraseña",
     'auth.login.showPassword': "Mostrar contraseña",
@@ -1384,9 +1392,9 @@ async function routeAfterAuth() {
   window.scrollTo(0, 0);
   if (inRecovery) return;
 
-  await loadFromSupabase();
-
-  // routeAfterAuth: if loadFromSupabase already rendered an auth error, bail
+  // routeAfterAuth: if loadFromSupabase already rendered the login, auth-error or
+  // can't-connect screen, bail
+  if (!(await loadFromSupabase())) return;
   if (!currentMemberId) return;
 
   // #319/#321/#396: iOS browser-tab users must install to Home Screen. Gated
@@ -1480,6 +1488,37 @@ function renderAuthErrorScreen(message) {
         <button class="btn btn-primary" data-action="menu-sign-out" style="width:100%;padding:14px;font-size:15px;">${t('auth.error.signOut')}</button>
       </div>
     </div>`;
+}
+
+// Shown when the first load fails on a network or server error. The session may
+// be perfectly valid, so this must not fall through to the login screen or to
+// "you're not in a household".
+function renderConnectionErrorScreen() {
+  document.getElementById('app').innerHTML = `
+    <div class="user-select-screen">
+      <h2>${t('load.error.title')}</h2>
+      <p style="color:var(--text-muted);font-size:14px;text-align:center;line-height:1.5;max-width:320px;margin:0 auto;">${t('load.error.body')}</p>
+      <div class="user-select-buttons" style="margin-top:20px;">
+        <button class="btn btn-primary" data-action="retry-load" style="width:100%;padding:14px;font-size:15px;">${t('load.error.retry')}</button>
+      </div>
+    </div>`;
+}
+
+// A load failed on a network or server error. With nothing loaded yet, show the
+// retry screen; otherwise keep what's on screen and say the refresh failed.
+function handleLoadFailure(err) {
+  console.error('loadFromSupabase failed:', err);
+  if (lastSyncedAt === null) renderConnectionErrorScreen();
+  else showToast(t('menu.toast.couldNotLoadPleaseRetry'));
+}
+
+// True when getUser() failed because the auth server couldn't be reached, as
+// opposed to the session being missing or rejected.
+function isAuthNetworkError(error) {
+  if (!error) return false;
+  if (error.name === 'AuthRetryableFetchError') return true;
+  const status = error.status ?? 0;
+  return status === 0 || status >= 500;
 }
 
 // ============================================================
@@ -1718,12 +1757,34 @@ function clearHouseholdSuperProperties() {
   posthog.unregister('is_test_household');
 }
 
-async function loadFromSupabase() {
+// Loads the current household's data. Returns true when the data loaded and the
+// in-memory state is now current. Returns false when it rendered another screen
+// (login, auth error, can't-connect) or showed a "could not load" toast.
+//
+// All queries finish before any household state is replaced, so a failed load
+// (including a failed household switch) leaves the previous state untouched.
+// Pass { householdId } to switch: it becomes the active household only if its
+// data loads.
+async function loadFromSupabase(opts = {}) {
+  try {
+    return await loadFromSupabaseInner(opts);
+  } catch (err) {
+    handleLoadFailure(err);
+    return false;
+  }
+}
+
+async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {}) {
   // 1. Get the logged-in user
-  const { data: { user } } = await supabaseClient.auth.getUser();
+  const { data: { user }, error: userError } = await supabaseClient.auth.getUser();
   // #396: a stale/expired INITIAL_SESSION token resolves to a null user here.
   // Render the login screen rather than returning silently onto the boot spinner.
-  if (!user) { renderLoginScreen(); return; }
+  // A network failure also returns a null user; that isn't a signed-out session.
+  if (!user) {
+    if (isAuthNetworkError(userError)) throw userError;
+    renderLoginScreen();
+    return false;
+  }
   currentUserId = user.id;
   isAdmin = user.app_metadata?.is_admin === true;
   // Flag internal/QA sessions so PostHog can filter them out. Covers
@@ -1731,15 +1792,16 @@ async function loadFromSupabase() {
   const isTestUser = /@plantcare\.test$/i.test(user.email ?? '');
 
   // 2. Resolve household_id from auth user — needed to scope subsequent queries
-  const { data: userMemberRows } = await supabaseClient
+  const { data: userMemberRows, error: userMemberError } = await supabaseClient
     .from('household_members')
     .select('household_id, deleted_at')
     .eq('user_id', user.id);
+  if (userMemberError) throw userMemberError;
 
   if (!userMemberRows || userMemberRows.length === 0) {
     clearHouseholdSuperProperties();
     renderAuthErrorScreen(t('auth.error.noHousehold'));
-    return;
+    return false;
   }
 
   // Keep only households where the user has at least one live (non-deleted)
@@ -1754,78 +1816,98 @@ async function loadFromSupabase() {
   if (householdIds.length === 0) {
     clearHouseholdSuperProperties();
     renderAuthErrorScreen(t('auth.error.noHousehold'));
-    return;
+    return false;
   }
 
-  const { data: householdRows } = await supabaseClient
+  const { data: householdRows, error: householdsError } = await supabaseClient
     .from('households')
     .select('id, name, is_test')
     .in('id', householdIds);
+  if (householdsError) throw householdsError;
 
-  userHouseholds = householdIds.map(id => ({
+  const loadedHouseholds = householdIds.map(id => ({
     id,
     name: householdRows?.find(h => h.id === id)?.name || t('home.unnamedHousehold')
   }));
 
-  const validIds = userHouseholds.map(h => h.id);
+  // Resolve which household to load into a local; the module-level householdId
+  // only changes once everything below has loaded.
+  const validIds = loadedHouseholds.map(h => h.id);
   const stored = localStorage.getItem('active_household_id');
-  if (!householdId || !validIds.includes(householdId)) {
-    householdId = (stored && validIds.includes(stored)) ? stored : userHouseholds[0].id;
+  let hid = requestedHouseholdId ?? householdId;
+  if (!hid || !validIds.includes(hid)) {
+    hid = (stored && validIds.includes(stored)) ? stored : loadedHouseholds[0].id;
   }
+  const activeHousehold = householdRows?.find(h => h.id === hid);
+  const loadedHouseholdName = activeHousehold?.name ?? null;
 
-  // 3. Fetch all non-deleted plants, household_members, and household name in parallel
-  const [{ data: plantRows }, { data: memberRows }, { data: householdRow }] = await Promise.all([
+  // 3. Fetch all non-deleted plants and household_members in parallel
+  const [
+    { data: plantRows, error: plantsError },
+    { data: memberRows, error: membersError },
+  ] = await Promise.all([
     supabaseClient
       .from('plants')
       .select('*')
-      .eq('household_id', householdId)
+      .eq('household_id', hid)
       .is('deleted_at', null),
     supabaseClient
       .from('household_members')
       .select('id, display_name, color, user_id, calendar_time, calendar_weekend_time, notifications_enabled, onboarding_completed_at, reminders_card_resolved_at, reminders_card_resolution, avatar_initial')
-      .eq('household_id', householdId)
+      .eq('household_id', hid)
       .is('deleted_at', null),
-    supabaseClient
-      .from('households')
-      .select('name, is_test')
-      .eq('id', householdId)
-      .single(),
   ]);
+  if (plantsError) throw plantsError;
+  if (membersError) throw membersError;
 
-  householdName = householdRow?.name ?? null;
-  const headerNameEl = document.getElementById('header-household-name');
-  if (headerNameEl) headerNameEl.textContent = householdName ?? t('home.householdFallback');
+  const loadedMembers = memberRows ?? [];
 
   // #445/#477: stamp the active household onto every subsequent event as super
-  // properties. This fires here — as soon as the household resolves — and not
-  // next to identify() further down, because several branches below return
-  // early (no plants row, caller not a member of this household). Stamping late
-  // left those paths running on the *previous* household's super properties,
-  // which persist in localStorage across reloads. If the single-row query
-  // failed, fall back to the list query fetched above.
-  const activeHousehold = householdRow ?? householdRows?.find(h => h.id === householdId);
-  posthog.register({
-    household_id:       householdId,
-    household_name:     householdName,
+  // properties. Done before the not-a-member return below so that path doesn't
+  // run on the *previous* household's super properties, which persist in
+  // localStorage across reloads.
+  const registerHousehold = () => posthog.register({
+    household_id:       hid,
+    household_name:     loadedHouseholdName,
     is_test_household:  activeHousehold?.is_test === true,
   });
 
-  if (!plantRows) return;
+  // Resolve current member from the loaded members by user_id — replaces the
+  // legacy "Who are you" selector
+  const meInCache = loadedMembers.find(m => m.user_id === currentUserId);
+  if (!meInCache) {
+    registerHousehold();
+    renderAuthErrorScreen(t('auth.error.notMember'));
+    return false;
+  }
 
-  // Cache members for write operations — must be set before any early return
-  // so handleSaveNewPlant() always has a valid membersCache even with no plants.
-  membersCache = memberRows ?? [];
+  // Build a map from household_members.id → display_name for resolving task owners
+  const ownerMap = {};
+  for (const m of loadedMembers) {
+    ownerMap[m.id] = m.display_name;
+  }
+
+  let loadedPlants = [];
+  let loadedNotes = [];
+  let loadedFeed = [];
+  if (plantRows.length > 0) {
+    ({ loadedPlants, loadedNotes, loadedFeed } = await loadPlantData(plantRows, ownerMap));
+  }
+
+  // 5. Everything loaded: commit it to the module-level state in one go.
+  userHouseholds = loadedHouseholds;
+  householdId    = hid;
+  householdName  = loadedHouseholdName;
+  const headerNameEl = document.getElementById('header-household-name');
+  if (headerNameEl) headerNameEl.textContent = householdName ?? t('home.householdFallback');
+  registerHousehold();
+
+  membersCache = loadedMembers;
   // The member filter stores display names. Drop any that no longer match a
   // member (after a household switch or a rename); otherwise a stale name hides
   // every task while no pill shows as selected, and toggling can't clear it.
   activeFilter = activeFilter.filter(name => membersCache.some(m => m.display_name === name));
 
-  // Resolve current member from cache by user_id — replaces the legacy "Who are you" selector
-  const meInCache = membersCache.find(m => m.user_id === currentUserId);
-  if (!meInCache) {
-    renderAuthErrorScreen(t('auth.error.notMember'));
-    return;
-  }
   currentMemberId = meInCache.id;
   activeUser = meInCache.display_name ?? '';
 
@@ -1834,41 +1916,34 @@ async function loadFromSupabase() {
   // so a second device doesn't re-show the banner or re-lock the FAB.
   reconcileOnboardingFromServer();
 
-  if (plantRows.length === 0) {
-    plants = [];
-    notes  = [];
-    activityFeed = [];
-    const currentMember = membersCache.find(m => m.id === currentMemberId);
-    if (currentUserId && currentMemberId && householdId && currentMember && householdName) {
-      posthog.identify(currentUserId, {
-        display_name:   currentMember.display_name,
-        household_id:   householdId,
-        household_name: householdName,
-        is_test:        isTestUser,
-      });
-    }
-    return;
+  plants       = loadedPlants;
+  notes        = loadedNotes;
+  activityFeed = loadedFeed;
+
+  const currentMember = membersCache.find(m => m.id === currentMemberId);
+  if (currentUserId && currentMemberId && householdId && currentMember && householdName) {
+    posthog.identify(currentUserId, {
+      display_name:   currentMember.display_name,
+      household_id:   householdId,
+      household_name: householdName,
+      is_test:        isTestUser,
+    });
   }
 
-  // Build a map from household_members.id → display_name for resolving task owners
-  const ownerMap = {};
-  for (const m of membersCache) {
-    ownerMap[m.id] = m.display_name;
-  }
+  lastSyncedAt = Date.now();
+  return true;
+}
 
+// Step 4 of loadFromSupabase: tasks, care log, notes and the activity feed for
+// the given plants. Throws on any query error. Touches no module-level state.
+async function loadPlantData(plantRows, ownerMap) {
   // 4. Fetch tasks, care log, notes, and activity-feed rows for all plants in
   //    one batch. Tasks and care_log use a single `.in('plant_id', plantIds)`
   //    query each (matching the notes pattern) instead of one query per plant.
   //    loadActivityFeed()'s two queries are folded into this same Promise.all —
-  //    they only depend on plantIds + membersCache, both ready here.
+  //    they only depend on plantIds + ownerMap, both ready here.
   const plantIds = plantRows.map(p => p.id);
-  const [
-    { data: taskRows },
-    { data: careRows },
-    { data: noteRows, error: notesError },
-    { data: feedCareRows },
-    { data: feedNoteRows },
-  ] = await Promise.all([
+  const results = await Promise.all([
     supabaseClient
       .from('tasks')
       .select('*')
@@ -1899,6 +1974,17 @@ async function loadFromSupabase() {
       .order('created_at', { ascending: false })
       .limit(20),
   ]);
+  // A failed tasks query used to render every plant with zero tasks; any failed
+  // query now fails the whole load.
+  const failed = results.find(r => r.error);
+  if (failed) throw failed.error;
+  const [
+    { data: taskRows },
+    { data: careRows },
+    { data: noteRows },
+    { data: feedCareRows },
+    { data: feedNoteRows },
+  ] = results;
 
   // Group the flat task/care_log result sets by plant_id. Global ordering from
   // the queries (care_log by date desc) is preserved within each plant group.
@@ -1907,8 +1993,7 @@ async function loadFromSupabase() {
   const careLogByPlant = {};
   for (const r of (careRows ?? [])) (careLogByPlant[r.plant_id] ??= []).push(r);
 
-  if (notesError) console.error('loadFromSupabase: notes fetch error:', notesError);
-  notes = (noteRows ?? []).map(r => ({
+  const loadedNotes = (noteRows ?? []).map(r => ({
     id:        r.id,
     plantId:   r.plant_id,
     memberId:  r.household_member_id,
@@ -1919,7 +2004,7 @@ async function loadFromSupabase() {
     photoUrl:  r.photo_url ?? null,
   }));
 
-  plants = plantRows.map((plantRow) => {
+  const loadedPlants = plantRows.map((plantRow) => {
     const taskRows = tasksByPlant[plantRow.id] ?? [];
     const tasks = taskRows.map(t => ({
       id:              t.id,
@@ -1972,20 +2057,10 @@ async function loadFromSupabase() {
 
   // Build the activity feed from the rows already fetched in the batch above —
   // no extra round trip. plantMap/ownerMap are now ready (plants just built).
-  const plantMap = Object.fromEntries(plants.map(p => [p.id, p]));
-  activityFeed = buildActivityFeed(feedCareRows, feedNoteRows, plantMap, ownerMap);
+  const plantMap = Object.fromEntries(loadedPlants.map(p => [p.id, p]));
+  const loadedFeed = buildActivityFeed(feedCareRows, feedNoteRows, plantMap, ownerMap);
 
-  const currentMember = membersCache.find(m => m.id === currentMemberId);
-  if (currentUserId && currentMemberId && householdId && currentMember && householdName) {
-    posthog.identify(currentUserId, {
-      display_name:   currentMember.display_name,
-      household_id:   householdId,
-      household_name: householdName,
-      is_test:        isTestUser,
-    });
-  }
-
-  lastSyncedAt = Date.now();
+  return { loadedPlants, loadedNotes, loadedFeed };
 }
 
 async function loadActivityFeed() {
@@ -2710,7 +2785,11 @@ async function skipTask(plantId, taskId) {
       });
       plant.careLog = plant.careLog.slice(0, 50);
 
-      await updateTask(plantId, taskId, { nextDueOverride: newOverride });
+      // A failed save reverts and reports itself; drop the skip entry too.
+      if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
+        plant.careLog.shift();
+        return;
+      }
 
       await supabaseClient
         .from('care_log')
@@ -2751,7 +2830,11 @@ async function skipTask(plantId, taskId) {
       });
       plant.careLog = plant.careLog.slice(0, 50);
 
-      await updateTask(plantId, taskId, { nextDueOverride: newOverride });
+      // A failed save reverts and reports itself; drop the skip entry too.
+      if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
+        plant.careLog.shift();
+        return;
+      }
 
       await supabaseClient
         .from('care_log')
@@ -2801,7 +2884,11 @@ async function skipTask(plantId, taskId) {
     });
     plant.careLog = plant.careLog.slice(0, 50);
 
-    await updateTask(plantId, taskId, { nextDueOverride: newOverride });
+    // A failed save reverts and reports itself; drop the skip entry too.
+    if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
+      plant.careLog.shift();
+      return;
+    }
 
     await supabaseClient
       .from('care_log')
@@ -2828,10 +2915,15 @@ async function skipTask(plantId, taskId) {
   }
 }
 
+// Applies `updates` to the task in memory, then saves them. Returns true on
+// success. On a save error the in-memory change is reverted, the screen is
+// re-rendered and a "could not save" toast is shown; returns false.
 async function updateTask(plantId, taskId, updates) {
   const task = getTask(plantId, taskId);
-  if (!task) return;
+  if (!task) return false;
   const prevOwner = task.owner; // capture before mutation to detect a real reassignment
+  const prevValues = {};
+  for (const k of Object.keys(updates)) prevValues[k] = task[k];
   Object.assign(task, updates);
 
   const dbUpdates = {};
@@ -2862,86 +2954,93 @@ async function updateTask(plantId, taskId, updates) {
     dbUpdates.recurrence = taskRecurrenceJson(task);
   }
 
-  if (Object.keys(dbUpdates).length === 0) return;
+  if (Object.keys(dbUpdates).length === 0) return true;
 
-  await supabaseClient
+  const { error } = await supabaseClient
     .from('tasks')
     .update(dbUpdates)
-    .eq('id', taskId)
-    .then(({ error }) => {
-      if (error) { console.error('updateTask error:', error); return; }
-      if (reassignMember) {
-        notifyPush({
-          event_type:          'task_reassigned',
-          plant_name:          getPlant(plantId)?.name,
-          task_name:           task.name,
-          recipient_member_id: reassignMember.id,
-        });
-      }
+    .eq('id', taskId);
+  if (error) {
+    console.error('updateTask error:', error);
+    Object.assign(task, prevValues);
+    renderApp();
+    showToast(t('menu.toast.couldNotSavePleaseRetry'));
+    return false;
+  }
+  if (reassignMember) {
+    notifyPush({
+      event_type:          'task_reassigned',
+      plant_name:          getPlant(plantId)?.name,
+      task_name:           task.name,
+      recipient_member_id: reassignMember.id,
     });
+  }
+  return true;
 }
 
-async function pauseTask(plantId, taskId) {
-  const task = getTask(plantId, taskId);
-  if (task) { task.paused = true; }
-
-  await supabaseClient
-    .from('tasks')
-    .update({ paused: true })
-    .eq('id', taskId)
-    .then(({ error }) => { if (error) console.error('pauseTask error:', error); });
+// Both go through updateTask, so a failed save is reverted and reported.
+function pauseTask(plantId, taskId) {
+  return updateTask(plantId, taskId, { paused: true });
 }
 
-async function resumeTask(plantId, taskId) {
-  const task = getTask(plantId, taskId);
-  if (task) { task.paused = false; }
-
-  await supabaseClient
-    .from('tasks')
-    .update({ paused: false })
-    .eq('id', taskId)
-    .then(({ error }) => { if (error) console.error('resumeTask error:', error); });
+function resumeTask(plantId, taskId) {
+  return updateTask(plantId, taskId, { paused: false });
 }
 
+// Saves first and removes the task from memory only once the save succeeded.
+// Returns true on success; on failure shows a "could not save" toast.
 async function deleteTask(plantId, taskId) {
-  if (isSaving) return;
+  if (isSaving) return false;
   isSaving = true;
   try {
     const plant = getPlant(plantId);
-    if (!plant) return;
-    plant.tasks = plant.tasks.filter(t => t.id !== taskId);
+    if (!plant) return false;
 
-    await supabaseClient
+    const { error } = await supabaseClient
       .from('tasks')
       .update({ deleted_at: new Date().toISOString() })
-      .eq('id', taskId)
-      .then(({ error }) => { if (error) console.error('deleteTask error:', error); });
+      .eq('id', taskId);
+    if (error) {
+      console.error('deleteTask error:', error);
+      showToast(t('menu.toast.couldNotSavePleaseRetry'));
+      return false;
+    }
+    plant.tasks = plant.tasks.filter(t => t.id !== taskId);
+    return true;
   } finally {
     isSaving = false;
   }
 }
 
+// The plant is deleted first: if that fails nothing has changed and the user
+// can retry. Its tasks follow; if only that second write fails the tasks stay
+// hidden anyway (every task query, including the calendar feed, joins through
+// live plants), so the delete still counts as done.
 async function deletePlant(plantId) {
-  if (isSaving) return;
+  if (isSaving) return false;
   isSaving = true;
   try {
     const now = new Date().toISOString();
 
-    await Promise.all([
-      supabaseClient
-        .from('plants')
-        .update({ deleted_at: now })
-        .eq('id', plantId)
-        .then(({ error }) => { if (error) console.error('deletePlant plants error:', error); }),
-      supabaseClient
-        .from('tasks')
-        .update({ deleted_at: now })
-        .eq('plant_id', plantId)
-        .is('deleted_at', null)
-        .then(({ error }) => { if (error) console.error('deletePlant tasks error:', error); }),
-    ]);
+    const { error: plantError } = await supabaseClient
+      .from('plants')
+      .update({ deleted_at: now })
+      .eq('id', plantId);
+    if (plantError) {
+      console.error('deletePlant plants error:', plantError);
+      showToast(t('menu.toast.couldNotSavePleaseRetry'));
+      return false;
+    }
+
+    const { error: tasksError } = await supabaseClient
+      .from('tasks')
+      .update({ deleted_at: now })
+      .eq('plant_id', plantId)
+      .is('deleted_at', null);
+    if (tasksError) console.error('deletePlant tasks error:', tasksError);
 
     plants = plants.filter(p => p.id !== plantId);
+    return true;
   } finally {
     isSaving = false;
   }
@@ -7976,8 +8075,11 @@ async function handleSavePlant() {
         const upRes = await uploadPlantPhoto(sd.pendingPlantPhoto.blob, pid);
         newPhotoUrl = upRes.publicUrl;
       } catch (err) {
+        // Used to fall back to the old photo and still say "Plant saved".
+        // Keep the sheet open with the new photo so Save can be retried.
         console.error('handleSavePlant: photo upload error:', err);
-        newPhotoUrl = sd.editExistingPhotoUrl;
+        showToast(t('menu.toast.couldNotSavePleaseRetry'));
+        return;
       }
     } else {
       newPhotoUrl = sd.editExistingPhotoUrl;
@@ -7991,8 +8093,6 @@ async function handleSavePlant() {
     dateAcquired: date  || null,
   };
 
-  updatePlantInfo(pid, localUpdates);
-
   const dbUpdates = {
     name:         localUpdates.name,
     emoji:        localUpdates.emoji,
@@ -8000,11 +8100,19 @@ async function handleSavePlant() {
     date_acquired: localUpdates.dateAcquired,
   };
 
-  await supabaseClient
+  // Save first, then update memory: on failure nothing changes on screen, the
+  // sheet stays open with the edits, and Save can be tapped again.
+  const { error: saveError } = await supabaseClient
     .from('plants')
     .update(dbUpdates)
-    .eq('id', pid)
-    .then(({ error }) => { if (error) console.error('handleSavePlant error:', error); });
+    .eq('id', pid);
+  if (saveError) {
+    console.error('handleSavePlant error:', saveError);
+    showToast(t('menu.toast.couldNotSavePleaseRetry'));
+    return;
+  }
+
+  updatePlantInfo(pid, localUpdates);
 
   if (sd.pendingPlantPhoto?.previewUrl) {
     URL.revokeObjectURL(sd.pendingPlantPhoto.previewUrl);
@@ -8421,6 +8529,14 @@ async function handleEvent(e) {
       break;
     }
 
+    case 'retry-load': {
+      // Can't-connect screen. Re-run the whole post-auth route so a recovered
+      // connection lands exactly where a normal launch would.
+      target.disabled = true;
+      await routeAfterAuth();
+      break;
+    }
+
     case 'switch-household': {
       const newId = target.dataset.householdId;
       if (!newId || newId === householdId) break;
@@ -8429,16 +8545,20 @@ async function handleEvent(e) {
       switcher?.classList.remove('open');
       pill?.classList.remove('open');
       pill?.setAttribute('aria-expanded', 'false');
-      householdId = newId;
-      localStorage.setItem('active_household_id', newId);
-      activeTab = 'plants';
-      activeFilter = []; // a filter chosen in one household doesn't carry to another
+      // The new household becomes active only once its data has loaded. If the
+      // load fails, the app stays on the current household (a toast says so)
+      // instead of showing one household's name over another's plants.
       showReloadIndicator();
+      let switched;
       try {
-        await loadFromSupabase();
+        switched = await loadFromSupabase({ householdId: newId });
       } finally {
         hideReloadIndicator();
       }
+      if (!switched || householdId !== newId) break;
+      localStorage.setItem('active_household_id', newId);
+      activeTab = 'plants';
+      activeFilter = []; // a filter chosen in one household doesn't carry to another
       navigateTo('home');
       break;
     }
@@ -8924,7 +9044,8 @@ async function handleEvent(e) {
       const plantToDelete = getPlant(plantId);
       if (!plantToDelete) break;
       const deletedName = plantToDelete.name;
-      await deletePlant(plantId);
+      // On failure deletePlant shows the error; the sheet stays open to retry.
+      if (!(await deletePlant(plantId))) break;
       closeSheet();
       navigateTo('home');
       showToast(`🗑️ ${t('menu.toast.plantDeleted', { name: deletedName })}`);
@@ -8933,7 +9054,8 @@ async function handleEvent(e) {
 
     case 'delete-task':
       if (confirm(t('dialog.confirmDeleteTask'))) {
-        deleteTask(plantId, taskId);
+        // On failure deleteTask shows the error; the sheet stays open to retry.
+        if (!(await deleteTask(plantId, taskId))) break;
         closeSheet();
         renderPlantDetail(state.plantId);
         showToast(t('menu.toast.taskDeleted'));
@@ -9529,7 +9651,12 @@ async function handleEvent(e) {
         taskUpdates.instructionsUpdatedAt = new Date().toISOString();
       }
 
-      updateTask(pid, tid, taskUpdates);
+      // Wait for the save: on failure updateTask reverts and shows an error,
+      // and the sheet stays open with the edits so Save can be tapped again.
+      target.disabled = true;
+      const taskSaved = await updateTask(pid, tid, taskUpdates);
+      target.disabled = false;
+      if (!taskSaved) break;
       closeSheet();
       if (openedFromCaring) {
         openedFromCaring = false;
@@ -11082,8 +11209,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (Date.now() - lastSyncedAt < FOREGROUND_RELOAD_THRESHOLD_MS) return;
     if (document.getElementById('sheet')?.classList.contains('active')) return;
     showReloadIndicator();
+    // On failure loadFromSupabase has already rendered its own screen or toast;
+    // re-rendering here would paint over it.
     loadFromSupabase()
-      .then(() => renderApp())
+      .then(ok => { if (ok) renderApp(); })
       .finally(() => hideReloadIndicator());
   });
 

@@ -55,23 +55,6 @@ const YEARLY_MONTH_SHORT_ES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
 const WEEKDAY_NAMES_BY_LOCALE      = { en: WEEKDAY_NAMES,      es: WEEKDAY_NAMES_ES };
 const WEEKDAY_NAMES_ABBR_BY_LOCALE = { en: WEEKDAY_NAMES_ABBR, es: WEEKDAY_NAMES_ABBR_ES };
 const MONTH_NAMES_BY_LOCALE        = { en: MONTH_NAMES,        es: MONTH_NAMES_ES };
-// Cluster B — preset display names by locale. Keys are the (English, unchanged)
-// TASK_CONFIG storage keys; `en` derives from TASK_CONFIG.name, `es` is the
-// approved Spanish label set (infinitive/noun forms, distinct from careVerb.*).
-const TASK_CONFIG_NAMES_ES = {
-  'normal-water': 'Riego',
-  'refill-pot':   'Rellenar maceta autorregante',
-  'fertilize':    'Abonar',
-  'check':        'Revisar',
-  'repot':        'Trasplantar',
-  'prune':        'Podar',
-  'check-pests':  'Revisar plagas',
-  'rotate':       'Rotar',
-};
-const TASK_CONFIG_NAMES_BY_LOCALE = {
-  en: Object.fromEntries(Object.entries(TASK_CONFIG).map(([k, v]) => [k, v.name])),
-  es: TASK_CONFIG_NAMES_ES,
-};
 // #44g: locale-aware accessors for the date-name arrays. Resolved at call time
 // against activeLocale so a language switch flips weekday/month labels on the
 // next render; en falls through to the English source arrays. (Consuming the
@@ -156,7 +139,6 @@ const TRANSLATIONS = {
     'taskSheet.field.startFrom':           "Start from",
     'taskSheet.field.firstDueDate':        "First due date",
     'taskSheet.field.nextDueDate':         "Next due date", // #440: state (c) label
-    'taskSheet.field.repeating':           "Repeating task", // #451: unused since the flat chooser replaced the toggle; retained
     'taskSheet.field.howOften':            "How often", // #451: label above the four-option chooser
     'taskSheet.icon.tapToChange':          "tap icon to change",
     'taskSheet.recurrence.oneOff':         "One-off", // #451: first chooser option
@@ -311,8 +293,6 @@ const TRANSLATIONS = {
     'menu.changePassword.confirmPlaceholder':"Repeat new password",
     'menu.changePassword.errorTooShort':    "Password must be at least 8 characters.",
 
-    'menu.toast.markedDone':                "{task} done",
-    'menu.toast.addNotePrompt':             "Add a note?",
     'menu.toast.undo':                      "Undo",
     'menu.toast.noteAdded':                 "Note added",
     'menu.toast.couldNotSaveTapRetry':      "Could not save — tap Save to retry",
@@ -386,7 +366,6 @@ const TRANSLATIONS = {
     'calendarSync.unsubscribe.confirm':   "I've removed it",
     'calendarSync.removeFeed.google':     "In Google Calendar, open <strong>Settings &rarr; the Plant Care calendar</strong> and choose <strong>Unsubscribe</strong>. This only removes the calendar feed, not your Plant Care account.",
     'calendarSync.removeFeed.apple':      "Go to <strong>Settings &rarr; Calendar &rarr; Accounts</strong>, find the Plant Care feed, and tap <strong>Delete Account</strong> — this only removes the calendar feed, not your Plant Care account.",
-    'calendarSync.copied':                "Copied!",
     'calendarSync.toast.loading':         "Loading household data… please try again in a moment.",
     'calendarSync.aria.back':             "Back",
     'calendarSync.aria.close':            "Close",
@@ -466,8 +445,6 @@ const TRANSLATIONS = {
 
     'taskCard.paused':   "Paused",
     'taskCard.done':     "Done",
-    'taskCard.plusNote': "+ Note",
-    'taskCard.resume':   "Resume",
 
     // ── Manage households & household activity (Brief #44c-1c) ───────────────
     // Reuses (see brief notes): home.householdFallback, taskSheet.cancel/back,
@@ -489,12 +466,7 @@ const TRANSLATIONS = {
     // Reuses (see brief notes): addPlant.photo.added/remove, taskSheet.cancel/
     // back/saveChanges, auth.reset.save. The photo-count "{n} photo(s)" plural
     // ternary is left for #44c-2.
-    'notes.postTask.title':   "Add a note",
-    'notes.optional':         "Optional",
-    'notes.placeholder':      "Describe what you observed...",
     'notes.addPhoto':         "Add photo",
-    'notes.postTask.skip':    "Skip",
-    'notes.saveNote':         "Save note",
     'notes.addNote.title':    "Add Note",
     'notes.takePhoto':        "Take a Photo",
     'notes.useDefaultPhoto':  "Use default photo",
@@ -509,11 +481,8 @@ const TRANSLATIONS = {
     'notes.deleteNote':       "Delete note",
     // Note card / note-edit + Add-Note save state — Brief #44-extract-final
     // (Cancel reuses taskSheet.cancel; Save reuses auth.reset.save; Delete tooltip reuses photos.delete)
-    'notes.noteTaskMeta':     "after {task}",
     'notes.saving':           "Saving…",
-    'notes.editTooltip':      "Edit",
 
-    'photos.tapToChange':     "Tap to change",
     'photos.lastPhoto':       "Last photo",
     'photos.aria.close':      "Close",
     'photos.aria.previous':   "Previous",
@@ -550,7 +519,6 @@ const TRANSLATIONS = {
     'editPlant.deleteConfirmYes':  "Yes, delete forever",
     'editPlant.saveChanges':       "Save changes",
 
-    'emojiPicker.pastePlaceholder': "Or paste custom emoji",
 
     // ── Status / recurrence / lastDone (Brief #44c-2a) ──────────────────────
     // Plural pairs use tn() (.one/.other). Reuses: caring.doneToday ("Done
@@ -618,15 +586,6 @@ const TRANSLATIONS = {
     // branches; week/month/year branches below. The "{n}" plural branches are
     // only ever reached with n >= 2 (e.g. weeks = round(days/7) for 14..29 days),
     // so .one is a never-displayed safety form kept for tn() symmetry.
-    'relativeTime.arrival.aboutAWeek':   "About a week ago",
-    'relativeTime.arrival.weeksAgo.one':   "{n} week ago",
-    'relativeTime.arrival.weeksAgo.other': "{n} weeks ago",
-    'relativeTime.arrival.aboutAMonth':  "About a month ago",
-    'relativeTime.arrival.monthsAgo.one':   "{n} month ago",
-    'relativeTime.arrival.monthsAgo.other': "{n} months ago",
-    'relativeTime.arrival.aboutAYear':   "About a year ago",
-    'relativeTime.arrival.yearsAgo.one':   "About {n} year ago",
-    'relativeTime.arrival.yearsAgo.other': "About {n} years ago",
 
     // ── Reschedule / occurrence prompt (Brief #44c-2c) ──────────────────────
     // Reuses relativeTime.today for the "Today" legend chips. NOTE: pre-existing
@@ -655,8 +614,6 @@ const TRANSLATIONS = {
     'reschedule.keep.sameDates':          "Same dates as before.",
     'reschedule.modify.fromToday.one':    "Every {n} day, counted from today.",
     'reschedule.modify.fromToday.other':  "Every {n} days, counted from today.",
-    'reschedule.legend.missed':           "Missed",
-    'reschedule.legend.nextOccurrences':  "Next occurrences",
     'reschedule.yearly.everyYearOn':      "Every year on {anchor}",
     'reschedule.yearly.runningLate.one':  "Running {n} day late",
     'reschedule.yearly.runningLate.other':"Running {n} days late",
@@ -672,7 +629,6 @@ const TRANSLATIONS = {
     'dialog.confirmRemoveRecurrence': "This will remove the recurrence schedule. The task will become a one-off. Continue?",
     'dialog.confirmClearInstructions': "This will delete the instructions. Continue?", // #456-1
     'dialog.alertNoteOrPhoto':        "Please add a note or photo.",
-    'dialog.alertNoteEmpty':          "Note cannot be empty.",
     'dialog.alertPlantNameRequired':  "Please enter a plant name.",
     'dialog.alertTaskNameRequired':   "Please enter a task name.",
     'dialog.alertFrequencyInvalid':   "Please enter a valid frequency (minimum 1 day).",
@@ -767,7 +723,6 @@ const TRANSLATIONS = {
     'taskSheet.field.startFrom': "Comenzar desde",
     'taskSheet.field.firstDueDate': "Primera fecha de vencimiento",
     'taskSheet.field.nextDueDate': "Próxima fecha de vencimiento",
-    'taskSheet.field.repeating': "Tarea recurrente",
     'taskSheet.field.howOften': "Con qué frecuencia",
     'taskSheet.icon.tapToChange': "presiona el ícono para cambiarlo",
     'taskSheet.recurrence.oneOff': "Una vez",
@@ -902,8 +857,6 @@ const TRANSLATIONS = {
     'menu.changePassword.confirmLabel': "Confirma la contraseña",
     'menu.changePassword.confirmPlaceholder': "Repite la nueva contraseña",
     'menu.changePassword.errorTooShort': "La contraseña debe tener al menos 8 caracteres.",
-    'menu.toast.markedDone': "{task} realizada",
-    'menu.toast.addNotePrompt': "¿Agregar una nota?",
     'menu.toast.undo': "Deshacer",
     'menu.toast.noteAdded': "Nota agregada",
     'menu.toast.couldNotSaveTapRetry': "No se pudo guardar — presiona Guardar para reintentar",
@@ -974,7 +927,6 @@ const TRANSLATIONS = {
     'calendarSync.unsubscribe.confirm': "Ya lo eliminé",
     'calendarSync.removeFeed.google': "En Google Calendar, abre <strong>Configuración &rarr; el calendario de Plant Care</strong> y elige <strong>Cancelar suscripción</strong>. Esto solo elimina el feed del calendario, no tu cuenta de Plant Care.",
     'calendarSync.removeFeed.apple': "Ve a <strong>Ajustes &rarr; Calendario &rarr; Cuentas</strong>, busca el feed de Plant Care y presiona <strong>Eliminar cuenta</strong> — esto solo elimina el feed del calendario, no tu cuenta de Plant Care.",
-    'calendarSync.copied': "¡Copiado!",
     'calendarSync.toast.loading': "Cargando datos de tu hogar… inténtalo de nuevo en un momento.",
     'calendarSync.aria.back': "Atrás",
     'calendarSync.aria.close': "Cerrar",
@@ -1048,8 +1000,6 @@ const TRANSLATIONS = {
     // taskCard
     'taskCard.paused': "Pausada",
     'taskCard.done': "Realizada",
-    'taskCard.plusNote': "+ Nota",
-    'taskCard.resume': "Reanudar",
 
     // manageHouseholds
     'manageHouseholds.title': "Administrar Hogares",
@@ -1065,12 +1015,7 @@ const TRANSLATIONS = {
     'manageHouseholds.careFallback': "Cuidado",
 
     // notes
-    'notes.postTask.title': "Agregar una nota",
-    'notes.optional': "Opcional",
-    'notes.placeholder': "Describe lo que observaste...",
     'notes.addPhoto': "Agregar foto",
-    'notes.postTask.skip': "Omitir",
-    'notes.saveNote': "Guardar nota",
     'notes.addNote.title': "Agregar Nota",
     'notes.takePhoto': "Tomar una foto",
     'notes.useDefaultPhoto': "Usar foto predeterminada",
@@ -1083,12 +1028,9 @@ const TRANSLATIONS = {
     'notes.coach.bodyAlt': "¡El mismo ángulo ayuda a registrar el progreso!",
     'notes.editNote.subtitle': "Editar nota",
     'notes.deleteNote': "Eliminar nota",
-    'notes.noteTaskMeta': "después de {task}",
     'notes.saving': "Guardando…",
-    'notes.editTooltip': "Editar",
 
     // photos
-    'photos.tapToChange': "Presiona para cambiar",
     'photos.lastPhoto': "Última foto",
     'photos.aria.close': "Cerrar",
     'photos.aria.previous': "Anterior",
@@ -1121,7 +1063,6 @@ const TRANSLATIONS = {
     'editPlant.saveChanges': "Guardar cambios",
 
     // emojiPicker
-    'emojiPicker.pastePlaceholder': "O pega un emoji personalizado",
 
     // status
     'status.recurrence.oneOff': "Única vez",
@@ -1173,15 +1114,6 @@ const TRANSLATIONS = {
     'relativeTime.activity.justNow': "Recién",
     'relativeTime.activity.minutesAgo': "hace {n}m",
     'relativeTime.activity.hoursAgo': "hace {n}h",
-    'relativeTime.arrival.aboutAWeek': "Hace una semana aprox.",
-    'relativeTime.arrival.weeksAgo.one': "hace {n} semana",
-    'relativeTime.arrival.weeksAgo.other': "hace {n} semanas",
-    'relativeTime.arrival.aboutAMonth': "Hace un mes aprox.",
-    'relativeTime.arrival.monthsAgo.one': "hace {n} mes",
-    'relativeTime.arrival.monthsAgo.other': "hace {n} meses",
-    'relativeTime.arrival.aboutAYear': "Hace un año aprox.",
-    'relativeTime.arrival.yearsAgo.one': "Hace {n} año aprox.",
-    'relativeTime.arrival.yearsAgo.other': "Hace {n} años aprox.",
 
     // reschedule
     'reschedule.keepOriginal.title': "Mantener Programa Original",
@@ -1206,8 +1138,6 @@ const TRANSLATIONS = {
     'reschedule.keep.sameDates': "Mismas fechas que antes.",
     'reschedule.modify.fromToday.one': "Cada {n} día, contado desde hoy.",
     'reschedule.modify.fromToday.other': "Cada {n} días, contados desde hoy.",
-    'reschedule.legend.missed': "No realizada",
-    'reschedule.legend.nextOccurrences': "Próximas ocurrencias",
     'reschedule.yearly.everyYearOn': "Cada año el {anchor}",
     'reschedule.yearly.runningLate.one': "{n} día de retraso",
     'reschedule.yearly.runningLate.other': "{n} días de retraso",
@@ -1222,7 +1152,6 @@ const TRANSLATIONS = {
     'dialog.confirmRemoveRecurrence': "Esto quitará la recurrencia. ¿Continuar?",
     'dialog.confirmClearInstructions': "Esto borrará las instrucciones. ¿Continuar?",
     'dialog.alertNoteOrPhoto': "Agrega una nota o una foto.",
-    'dialog.alertNoteEmpty': "La nota no puede estar vacía.",
     'dialog.alertPlantNameRequired': "Ingresa un nombre para la planta.",
     'dialog.alertTaskNameRequired': "Ingresa un nombre para la tarea.",
     'dialog.alertFrequencyInvalid': "Ingresa una frecuencia válida (mínimo 1 día).",
@@ -1371,15 +1300,10 @@ const state = {
 
 let plants = [];
 let notes  = [];
-let notesShowAll = new Set(); // plantIds where "Show all" is expanded
-let editingNoteId = null;
 let activeUser = null;
 let activeTab = 'plants';
 let activeFilter = []; // array of household member ids (B7b) — empty means show all (no filter)
-let careLogFiltersOpen = false;
-let careLogMode = 'tasks'; // 'tasks' | 'all'
 let plantDetailTab = 'summary';
-let careLogSegment = 'full';
 let membersCache = []; // household_members rows: { id, display_name }
 let currentMemberId = null;
 let isSaving = false;
@@ -1489,14 +1413,14 @@ let showingSavedData = false;   // saved data on screen, refresh not yet succeed
 let savedDataOffline = false;   // …and the last refresh attempt failed
 
 const SAVED_DATA_SAFE_ACTIONS = new Set([
-  'add-note-view-photo', 'carelog-mode', 'carelog-segment', 'carelog-toggle-filters',
+  'add-note-view-photo',
   'close-edit-profile', 'close-household-activity', 'close-menu', 'close-sheet', 'sheet-cancel',
   'feedback', 'go-home', 'open-household-activity', 'open-menu', 'open-plant',
   'onboarding-open-plant', 'open-slideshow', 'plant-detail-tab', 'switch-tab',
-  'toggle-household-switcher', 'toggle-notes-show-all', 'toggle-task-instructions',
-  'open-task-instructions', 'user-filter-toggle', 'view-schedule-tab', 'summary-fab-toggle',
+  'toggle-household-switcher', 'toggle-task-instructions',
+  'open-task-instructions', 'user-filter-toggle', 'summary-fab-toggle',
   'summary-fab-collapse', 'toggle-language', 'toggle-password-visibility', 'retry-load',
-  'menu-sign-out', 'sign-out', 'dev-copy-debug-info',
+  'menu-sign-out', 'dev-copy-debug-info',
 ]);
 
 function saveDataSnapshot() {
@@ -1720,8 +1644,6 @@ function teardownSessionState() {
   // Holds member display names from the household just left.
   activeFilter    = [];
   setPushStateThisDevice(null, null);
-  notesShowAll    = new Set();
-  editingNoteId   = null;
 
   localStorage.removeItem('active_household_id');
   // P2b: the household data saved on this phone goes with the session.
@@ -2513,12 +2435,6 @@ function daysUntilDue(task) {
   return daysBetween(todayStr(), next);
 }
 
-function isDue(task) {
-  if (task.paused) return false;
-  if ((task.recurrenceType ?? 'interval') === 'weekdays' && task.lastDone === todayStr()) return false;
-  return daysUntilDue(task) < 0;
-}
-
 function dueLabelAndClass(task) {
   const days = daysUntilDue(task);
   const manual = task.nextDueOverride ? t('status.badge.manualSuffix') : '';
@@ -3160,11 +3076,7 @@ async function updateTask(plantId, taskId, updates) {
   return true;
 }
 
-// Both go through updateTask, so a failed save is reverted and reported.
-function pauseTask(plantId, taskId) {
-  return updateTask(plantId, taskId, { paused: true });
-}
-
+// Goes through updateTask, so a failed save is reverted and reported.
 function resumeTask(plantId, taskId) {
   return updateTask(plantId, taskId, { paused: false });
 }
@@ -3547,7 +3459,6 @@ async function runSaveNoteFlow(plantId) {
 }
 
 async function runSaveNoteFlowInner(plantId) {
-  console.log('[saveNote] ENTER', { plantId, sheetData: state.sheetData, isSaving });
   const textEl = document.getElementById('sheet-note-text');
   const text = (textEl?.value ?? state.sheetData?.pendingText ?? '').trim();
   // #491: the caption is always optional — a chosen photo, real or the default
@@ -3559,12 +3470,6 @@ async function runSaveNoteFlowInner(plantId) {
   state.sheetData.pendingText = text;
 
   const pendingPhoto = state.sheetData?.pendingPhoto;
-  console.log('[saveNote] pendingPhoto snapshot', {
-    hasPhoto: !!pendingPhoto,
-    blobSize: pendingPhoto?.blob?.size,
-    blobType: pendingPhoto?.blob?.type,
-    previewUrl: pendingPhoto?.previewUrl,
-  });
 
   // Show "Saving…" right away (before the cap check's network call), so the
   // button can't be tapped again while we wait.
@@ -3574,9 +3479,7 @@ async function runSaveNoteFlowInner(plantId) {
   // Photo cap check before upload
   if (pendingPhoto) {
     const count = await countPlantPhotos(plantId);
-    console.log('[saveNote] photo count for plant', { plantId, count });
     if (count >= PHOTO_CAP_PER_PLANT) {
-      console.log('[saveNote] cap reached, switching to cap sheet');
       renderPhotoCapSheet(plantId);
       return;
     }
@@ -3587,36 +3490,26 @@ async function runSaveNoteFlowInner(plantId) {
   try {
     let photoUrl = null;
     if (pendingPhoto) {
-      console.log('[saveNote] uploading photo to storage…');
       const upRes = await uploadPlantPhoto(pendingPhoto.blob, plantId);
       photoUrl = upRes.publicUrl;
       uploadedPath = upRes.path;
-      console.log('[saveNote] upload OK', { path: upRes.path, publicUrl: photoUrl });
       posthog.capture('photo_added', { plant_id: plantId });
-    } else {
-      console.log('[saveNote] no photo — skipping upload');
     }
 
     // #492: the two write paths are mutually exclusive — a real capture sets
     // photoUrl and false; "Use default photo" sets true and leaves photoUrl null.
     const isDefaultPhoto = !photoUrl && !!state.sheetData?.usingDefaultPhoto;
-    console.log('[saveNote] inserting note row', { plantId, photoUrl, isDefaultPhoto });
     const newNote = await addNote(plantId, text, null, photoUrl, isDefaultPhoto);
-    console.log('[saveNote] addNote returned', { newNote });
     if (!newNote) throw new Error('Note insert failed');
     savedNoteId = newNote.id;
 
     if (photoUrl && newNote.id) {
-      console.log('[saveNote] inserting plant_photos row', { plantId, noteId: newNote.id, photoUrl });
       const ppRes = await supabaseClient
         .from('plant_photos')
         .insert({ plant_id: plantId, note_id: newNote.id, storage_url: photoUrl });
-      console.log('[saveNote] plant_photos insert response', ppRes);
       // Without this row the photo would count toward the cap but be invisible
       // to Manage Photos and every delete path — so treat it as a failed save.
       if (ppRes.error) throw ppRes.error;
-    } else {
-      console.log('[saveNote] skipping plant_photos insert', { photoUrl, newNoteId: newNote.id });
     }
 
     posthog.capture('note_added', { plant_id: plantId, has_photo: !!photoUrl, is_default_photo: isDefaultPhoto });
@@ -3636,7 +3529,6 @@ async function runSaveNoteFlowInner(plantId) {
     } else {
       renderPlantDetail(plantId);
     }
-    console.log('[saveNote] DONE');
   } catch (err) {
     console.error('[saveNote] FAILED', err);
     // Undo the steps that did land, so a retry starts clean: no orphan file in
@@ -3775,19 +3667,6 @@ const PLANT_EMOJIS = [
   ...EMOJI_CATEGORIES.flowers,
   ...EMOJI_CATEGORIES.edibles,
 ];
-
-function renderEmojiPickerHtml(currentEmoji) {
-  const gridItems = PLANT_EMOJIS.map(e => {
-    const sel = e === currentEmoji ? ' selected' : '';
-    return `<div class="emoji-option${sel}" data-action="pick-plant-emoji" data-emoji="${e}">${e}</div>`;
-  }).join('');
-  const customVal = PLANT_EMOJIS.includes(currentEmoji) ? '' : (currentEmoji ?? '');
-  return `
-    <div class="emoji-picker-grid">${gridItems}</div>
-    <div class="emoji-custom-row">
-      <input type="text" class="form-input" id="sheet-plant-emoji" placeholder="${t('emojiPicker.pastePlaceholder')}" autocomplete="off" value="${escapeHtml(customVal)}">
-    </div>`;
-}
 
 // ============================================================
 // ADD PLANT — THREE-STEP FLOW
@@ -5841,18 +5720,6 @@ function renderTaskRow(plantId, task) {
 </div>`;
 }
 
-function renderCareLogEntry(entry) {
-  const type = entry.taskType ?? TASK_CONFIG[entry.taskId]?.type ?? 'custom';
-  return `
-  <div class="care-log-entry">
-    <div class="care-log-dot ${type}"></div>
-    <div class="care-log-info">
-      <div class="care-log-task">${escapeHtml(entry.taskName)}</div>
-    </div>
-    <div class="care-log-date">${formatDateShort(entry.date)}</div>
-  </div>`;
-}
-
 // ============================================================
 // BOTTOM SHEET
 // ============================================================
@@ -6842,23 +6709,6 @@ function openCalendarSyncSheet() {
   render();
 }
 
-async function handleCopyCalendarLink(btn) {
-  const url = btn?.dataset?.url;
-  if (!url) return;
-  try {
-    await navigator.clipboard.writeText(url);
-  } catch (_) {
-    return;
-  }
-  const original = btn.textContent;
-  btn.textContent = t('calendarSync.copied');
-  btn.disabled = true;
-  setTimeout(() => {
-    btn.textContent = original;
-    btn.disabled = false;
-  }, 2000);
-}
-
 function renderMenuPanel() {
   document.getElementById('menu-content').innerHTML = `
     <button class="menu-close" data-action="close-menu">&#10005;</button>
@@ -7569,24 +7419,19 @@ function renderAddNoteCoachTip(lastPhoto) {
 }
 
 async function handleAddNoteFileSelected(file) {
-  console.log('[fileSelected] ENTER', { name: file?.name, type: file?.type, size: file?.size, sheetMode: state.sheetMode, sheetData: state.sheetData });
   if (!file || !file.type?.startsWith('image/')) {
-    console.log('[fileSelected] rejected — not an image or no file');
     return;
   }
   try {
     const blob = await compressImage(file, 1200, 0.8);
-    console.log('[fileSelected] compressed', { blobSize: blob?.size, blobType: blob?.type });
     if (!blob) return;
     const previewUrl = URL.createObjectURL(blob);
     if (state.sheetData?.pendingPhoto?.previewUrl) {
-      console.log('[fileSelected] revoking prior previewUrl', state.sheetData.pendingPhoto.previewUrl);
       URL.revokeObjectURL(state.sheetData.pendingPhoto.previewUrl);
     }
     state.sheetData = state.sheetData || {};
     state.sheetData.pendingPhoto = { blob, previewUrl };
     state.sheetData.usingDefaultPhoto = false;   // #491: a real photo supersedes the default
-    console.log('[fileSelected] pendingPhoto set on sheetData', { sheetData: state.sheetData });
     refreshAddNoteBody();
   } catch (err) {
     console.error('[fileSelected] error:', err);
@@ -8696,14 +8541,6 @@ async function handleEvent(e) {
       handlePasswordReset();
       break;
 
-    case 'sign-out':
-      // #465: tear down synchronously, before the signOut() round-trip rather than
-      // inside its .then(). Deferring would leave a ~200ms window in which a poll
-      // tick could still fire against live state.
-      teardownSessionState();
-      supabaseClient.auth.signOut().then(() => { posthog.reset(); renderLoginScreen(); });
-      break;
-
     case 'feedback':
       handleFeedbackTap();
       break;
@@ -8893,16 +8730,6 @@ async function handleEvent(e) {
       openCalendarSyncSheet();
       break;
 
-    case 'copy-calendar-link':
-      await handleCopyCalendarLink(target);
-      break;
-
-    case 'subscribe-calendar': {
-      const url = target.dataset.url;
-      if (url) window.open(url);
-      break;
-    }
-
     case 'open-plant':
       navigateTo('plant', plantId);
       break;
@@ -8945,22 +8772,6 @@ async function handleEvent(e) {
       break;
     }
 
-    case 'view-schedule-tab': {
-      activeTab = 'schedule';
-      renderHome();
-      break;
-    }
-
-    case 'enable-notifications': {
-      console.log('enable-notifications handler reached');
-      // #341: gate the toast + DB write on the real outcome, not an unconditional write.
-      const ok = await subscribeToPush();
-      if (ok) await setNotificationsEnabled(true);
-      showToast(ok ? t('menu.toast.notificationsEnabled') : t('menu.toast.notificationsNotEnabled'));
-      renderHome();
-      break;
-    }
-
     case 'mark-done': {
       const _doneTask = getTask(plantId, taskId);
       const _doneName = getTaskConfig(_doneTask)?.name ?? _doneTask?.name ?? 'Task';
@@ -8982,40 +8793,6 @@ async function handleEvent(e) {
       });
       break;
     }
-
-    case 'undo-mark-done':
-      undoMarkTaskDone(plantId, taskId);
-      renderPlantDetail(state.plantId);
-      break;
-
-    case 'tasks-mark-done': {
-      const _tasksRow = target.closest('.task-row');
-      const _tasksList = _tasksRow?.parentElement;
-      if (!_tasksRow || !_tasksList || _tasksRow.dataset.sliding === '1') break;
-      maybeConfirmForeignComplete(plantId, taskId, () => {
-        const _rowRect  = _tasksRow.getBoundingClientRect();
-        const _listRect = _tasksList.getBoundingClientRect();
-        const _dy = Math.max(0, _listRect.bottom - _rowRect.bottom);
-        _tasksRow.dataset.sliding = '1';
-        _tasksRow.style.pointerEvents = 'none';
-        _tasksRow.style.transition = 'transform 300ms ease, opacity 300ms ease';
-        target.classList.add('done');
-        requestAnimationFrame(() => {
-          _tasksRow.style.transform = `translateY(${_dy}px)`;
-          _tasksRow.style.opacity = '0';
-        });
-        setTimeout(() => {
-          markTaskDone(plantId, taskId);
-          renderPlantDetail(state.plantId);
-        }, 300);
-      });
-      break;
-    }
-
-    case 'tasks-undo-done':
-      undoMarkTaskDone(plantId, taskId);
-      renderPlantDetail(state.plantId);
-      break;
 
     case 'home-mark-done': {
       const _homeRow = target.closest('.attention-row, .upcoming-row');
@@ -9065,17 +8842,6 @@ async function handleEvent(e) {
         undoMarkTaskDone(_undoPid, _undoTid);
         renderApp();
       }
-      break;
-    }
-
-    case 'schedule-mark-done': {
-      const _schedTask = getTask(plantId, taskId);
-      const _schedName = getTaskConfig(_schedTask)?.name ?? _schedTask?.name ?? 'Task';
-      maybeConfirmForeignComplete(plantId, taskId, () => {
-        markTaskDone(plantId, taskId);
-        renderHome();
-        showUndoDoneToast(plantId, taskId, _schedName, getPlant(plantId)?.name ?? '');
-      });
       break;
     }
 
@@ -9172,11 +8938,6 @@ async function handleEvent(e) {
       break;
     }
 
-    case 'schedule-undo-mark-done':
-      undoMarkTaskDone(plantId, taskId);
-      renderHome();
-      break;
-
     case 'user-filter-toggle': {
       const user = target.dataset.user;
       activeFilter = activeFilter.includes(user)
@@ -9186,22 +8947,6 @@ async function handleEvent(e) {
       refreshHouseholdActivity();
       break;
     }
-
-    case 'carelog-toggle-filters':
-      careLogFiltersOpen = !careLogFiltersOpen;
-      renderPlantDetail(state.plantId);
-      break;
-
-    case 'carelog-mode':
-      careLogMode = target.dataset.mode;
-      renderPlantDetail(state.plantId);
-      break;
-
-    case 'pause-task':
-      pauseTask(plantId, taskId);
-      closeSheet();
-      renderPlantDetail(state.plantId);
-      break;
 
     case 'resume-task':
       resumeTask(plantId, taskId);
@@ -9256,7 +9001,6 @@ async function handleEvent(e) {
       renderEditTaskSheet(plantId, taskId);
       break;
 
-    case 'edit-plant':
     case 'open-edit-plant':
       renderEditPlantSheet(plantId);
       break;
@@ -9390,17 +9134,6 @@ async function handleEvent(e) {
       break;
     }
 
-    case 'delete-note': {
-      const activeMemberId = currentMemberId;
-      const noteToDelete = notes.find(n => n.id === noteId);
-      if (!noteToDelete || noteToDelete.memberId !== activeMemberId) break;
-      if (await confirmDialog(t('dialog.confirmDeleteNote'))) {
-        await deleteNote(noteId);
-        renderPlantDetail(state.plantId);
-      }
-      break;
-    }
-
     case 'edit-note': {
       const activeMemberId = currentMemberId;
       const noteToEdit = notes.find(n => n.id === noteId);
@@ -9468,15 +9201,6 @@ async function handleEvent(e) {
       await refreshEditNotePhotoSection();
       break;
     }
-
-    case 'toggle-notes-show-all':
-      if (notesShowAll.has(plantId)) {
-        notesShowAll.delete(plantId);
-      } else {
-        notesShowAll.add(plantId);
-      }
-      renderPlantDetail(state.plantId);
-      break;
 
     case 'add-plant':
       if (document.querySelector('.coach-overlay, .notif-overlay')) return;
@@ -9554,11 +9278,6 @@ async function handleEvent(e) {
       break;
     }
 
-    case 'add-plant-change-emoji':
-      state.sheetData.step = 1;
-      openSheet(renderAddPlantStep1Html(state.sheetData.activeTab || 'all', state.sheetData.selectedEmoji || '🪴', state.sheetData.pendingPlantPhoto));
-      break;
-
     case 'add-plant-pick-photo': {
       const input = document.getElementById('add-plant-file-input');
       if (input) { input.value = ''; input.click(); }
@@ -9591,11 +9310,6 @@ async function handleEvent(e) {
       renderAddTaskStep1(pid);
       break;
     }
-
-    case 'add-task-pick-icon':
-      document.querySelectorAll('#sheet .icon-option').forEach(o => o.classList.remove('selected'));
-      target.classList.add('selected');
-      break;
 
     case 'edit-task-toggle-icon-picker': {
       const picker = document.getElementById('edit-task-icon-picker');
@@ -9855,11 +9569,9 @@ async function handleEvent(e) {
     }
 
     case 'add-note-pick-photo': {
-      console.log('[pickPhoto] tapped', { sheetMode: state.sheetMode, sheetData: state.sheetData });
       const textEl = document.getElementById('sheet-note-text');
       if (textEl) state.sheetData.pendingText = textEl.value;
       const input = document.getElementById('add-note-file-input');
-      console.log('[pickPhoto] input element', { found: !!input, prevValue: input?.value, prevFiles: input?.files?.length });
       if (input) { input.value = ''; input.click(); }
       break;
     }
@@ -9961,11 +9673,6 @@ async function handleEvent(e) {
       plantDetailTab = target.dataset.tab;
       renderPlantDetail(state.plantId);
       posthog.capture('tab_viewed', { tab: plantDetailTab === 'carelog' ? 'care_log' : plantDetailTab });
-      break;
-
-    case 'carelog-segment':
-      careLogSegment = target.dataset.segment;
-      renderPlantDetail(state.plantId);
       break;
 
     case 'sheet-save-plant':
@@ -10240,8 +9947,6 @@ async function markRemindersCardResolved(resolution) {
 // ============================================================
 // THREE-SELECT DATE PICKERS
 // ============================================================
-
-const SEL_MONTH_NAMES = MONTH_NAMES; // shared source (Brief #44a)
 
 function daysInMonth(year, month) {
   return new Date(year, month, 0).getDate(); // month is 1-indexed
@@ -11383,7 +11088,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('toast').addEventListener('click', handleEvent);
 
   document.getElementById('sheet').addEventListener('change', (ev) => {
-    console.log('[sheet change]', { targetId: ev.target?.id, filesCount: ev.target?.files?.length });
     if (ev.target?.id === 'add-note-file-input') {
       const file = ev.target.files?.[0];
       if (file) handleAddNoteFileSelected(file);

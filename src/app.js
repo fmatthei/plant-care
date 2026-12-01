@@ -1848,6 +1848,28 @@ async function loadFromSupabase(opts = {}) {
 }
 
 async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {}) {
+  // P1: startup used to make 5 rounds of requests, each waiting for the one
+  // before. It now makes 2:
+  //   round 1 — the server-side session check (getUser) and the user's
+  //             memberships with their households embedded, in parallel;
+  //   round 2 — plants with tasks, recent care log and notes embedded, plus the
+  //             household's members, in parallel (see loadHouseholdData).
+  // The memberships query needs the user id before getUser() answers, so it
+  // takes it from the locally stored session. getUser() is still awaited before
+  // anything is used, and RLS scopes the query to the token's user regardless.
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  const sessionUserId = session?.user?.id ?? null;
+  // Query builders only send when awaited/then'd — .then() starts it now, so it
+  // runs alongside getUser() instead of after it. (A query error comes back as
+  // { error }, it doesn't reject, so an early return below leaves nothing unhandled.)
+  const membershipsPromise = sessionUserId
+    ? supabaseClient
+        .from('household_members')
+        .select('household_id, deleted_at, households(id, name, is_test)')
+        .eq('user_id', sessionUserId)
+        .then(r => r)
+    : null;
+
   // 1. Get the logged-in user
   const { data: { user }, error: userError } = await supabaseClient.auth.getUser();
   // #396: a stale/expired INITIAL_SESSION token resolves to a null user here.
@@ -1864,11 +1886,16 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
   // qa-bot@plantcare.test, qa-bot-2@plantcare.test, and any @plantcare.test email.
   const isTestUser = /@plantcare\.test$/i.test(user.email ?? '');
 
-  // 2. Resolve household_id from auth user — needed to scope subsequent queries
-  const { data: userMemberRows, error: userMemberError } = await supabaseClient
-    .from('household_members')
-    .select('household_id, deleted_at')
-    .eq('user_id', user.id);
+  // 2. Resolve household_id from auth user — needed to scope subsequent queries.
+  //    Normally already in flight since round 1; re-issued only if the stored
+  //    session was missing or belonged to someone else.
+  const { data: userMemberRows, error: userMemberError } =
+    (membershipsPromise && sessionUserId === user.id)
+      ? await membershipsPromise
+      : await supabaseClient
+          .from('household_members')
+          .select('household_id, deleted_at, households(id, name, is_test)')
+          .eq('user_id', user.id);
   if (userMemberError) throw userMemberError;
 
   if (!userMemberRows || userMemberRows.length === 0) {
@@ -1892,11 +1919,12 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
     return false;
   }
 
-  const { data: householdRows, error: householdsError } = await supabaseClient
-    .from('households')
-    .select('id, name, is_test')
-    .in('id', householdIds);
-  if (householdsError) throw householdsError;
+  // Households come embedded in the membership rows (one round trip fewer).
+  const householdRows = [];
+  for (const r of userMemberRows) {
+    const h = r.households;
+    if (h && r.deleted_at === null && !householdRows.some(x => x.id === h.id)) householdRows.push(h);
+  }
 
   const loadedHouseholds = householdIds.map(id => ({
     id,
@@ -1914,16 +1942,27 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
   const activeHousehold = householdRows?.find(h => h.id === hid);
   const loadedHouseholdName = activeHousehold?.name ?? null;
 
-  // 3. Fetch all non-deleted plants and household_members in parallel
+  // 3. Round 2: plants with their tasks, recent care log and notes embedded,
+  //    and the household's members, in parallel. Used to be two rounds (plants
+  //    and members, then five queries keyed on the plant ids).
   const [
     { data: plantRows, error: plantsError },
     { data: memberRows, error: membersError },
   ] = await Promise.all([
     supabaseClient
       .from('plants')
-      .select('*')
+      .select(`*,
+        tasks(*),
+        care_log(id, plant_id, task_id, task_name, task_type, household_member_id, date, created_at),
+        notes(id, plant_id, task_id, household_member_id, note, photo_url, created_at, deleted_at)`)
       .eq('household_id', hid)
-      .is('deleted_at', null),
+      .is('deleted_at', null)
+      .is('tasks.deleted_at', null)
+      .is('notes.deleted_at', null)
+      .order('date', { referencedTable: 'care_log', ascending: false })
+      .order('created_at', { referencedTable: 'care_log', ascending: false })
+      .limit(CARE_LOG_STARTUP_LIMIT, { referencedTable: 'care_log' })
+      .order('created_at', { referencedTable: 'notes', ascending: false }),
     supabaseClient
       .from('household_members')
       .select('id, display_name, color, user_id, calendar_time, calendar_weekend_time, notifications_enabled, onboarding_completed_at, reminders_card_resolved_at, reminders_card_resolution, avatar_initial')
@@ -1964,7 +2003,7 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
   let loadedNotes = [];
   let loadedFeed = [];
   if (plantRows.length > 0) {
-    ({ loadedPlants, loadedNotes, loadedFeed } = await loadPlantData(plantRows, ownerMap));
+    ({ loadedPlants, loadedNotes, loadedFeed } = buildPlantData(plantRows, ownerMap));
   }
 
   // 5. Everything loaded: commit it to the module-level state in one go.
@@ -2007,66 +2046,83 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
   return true;
 }
 
-// Step 4 of loadFromSupabase: tasks, care log, notes and the activity feed for
-// the given plants. Throws on any query error. Touches no module-level state.
-async function loadPlantData(plantRows, ownerMap) {
-  // 4. Fetch tasks, care log, notes, and activity-feed rows for all plants in
-  //    one batch. Tasks and care_log use a single `.in('plant_id', plantIds)`
-  //    query each (matching the notes pattern) instead of one query per plant.
-  //    loadActivityFeed()'s two queries are folded into this same Promise.all —
-  //    they only depend on plantIds + ownerMap, both ready here.
-  const plantIds = plantRows.map(p => p.id);
-  const results = await Promise.all([
-    supabaseClient
-      .from('tasks')
-      .select('*')
-      .in('plant_id', plantIds)
-      .is('deleted_at', null),
-    supabaseClient
-      .from('care_log')
-      .select('*')
-      .in('plant_id', plantIds)
-      .order('date', { ascending: false }),
-    supabaseClient
-      .from('notes')
-      .select('*')
-      .in('plant_id', plantIds)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false }),
-    supabaseClient
-      .from('care_log')
-      .select('plant_id, task_name, task_type, household_member_id, created_at')
-      .in('plant_id', plantIds)
-      .order('created_at', { ascending: false })
-      .limit(20),
-    supabaseClient
-      .from('notes')
-      .select('id, plant_id, note, household_member_id, created_at, photo_url')
-      .in('plant_id', plantIds)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-      .limit(20),
-  ]);
-  // A failed tasks query used to render every plant with zero tasks; any failed
-  // query now fails the whole load.
-  const failed = results.find(r => r.error);
-  if (failed) throw failed.error;
-  const [
-    { data: taskRows },
-    { data: careRows },
-    { data: noteRows },
-    { data: feedCareRows },
-    { data: feedNoteRows },
-  ] = results;
+// P5: startup loads only each plant's most recent care-log entries; the Care
+// Log tab fetches the rest on demand (ensureFullCareLog). 50 matches the cap
+// the mark-done/skip paths already trim plant.careLog to.
+const CARE_LOG_STARTUP_LIMIT = 50;
 
-  // Group the flat task/care_log result sets by plant_id. Global ordering from
-  // the queries (care_log by date desc) is preserved within each plant group.
+// Keeps the in-memory care log to the most recent entries after a local insert.
+// If that drops anything, the Care Log tab re-fetches the full history.
+function trimCareLog(plant) {
+  if (plant.careLog.length > CARE_LOG_STARTUP_LIMIT) {
+    plant.careLog = plant.careLog.slice(0, CARE_LOG_STARTUP_LIMIT);
+    plant.careLogComplete = false;
+  }
+}
+
+// P5: the Care Log tab shows a plant's whole history, which startup no longer
+// loads. Fetches it once per plant, then redraws if that tab is still showing.
+const careLogFetches = new Set();
+async function ensureFullCareLog(plantId) {
+  const plant = getPlant(plantId);
+  if (!plant || plant.careLogComplete !== false || careLogFetches.has(plantId)) return;
+  careLogFetches.add(plantId);
+  try {
+    const { data, error } = await supabaseClient
+      .from('care_log')
+      .select('id, plant_id, task_id, task_name, task_type, household_member_id, date, created_at')
+      .eq('plant_id', plantId)
+      .order('date', { ascending: false })
+      .order('created_at', { ascending: false });
+    if (error) { console.error('ensureFullCareLog error:', error); return; }
+    const current = getPlant(plantId);
+    if (!current) return; // household switched or plant deleted meanwhile
+    const ownerMap = Object.fromEntries(membersCache.map(m => [m.id, m.display_name]));
+    current.careLog = (data ?? []).map(r => careLogEntryFromRow(r, ownerMap));
+    current.careLogComplete = true;
+    if (state.view === 'plant' && state.plantId === plantId && plantDetailTab === 'carelog'
+        && !document.getElementById('sheet')?.classList.contains('active')) {
+      renderPlantDetail(plantId);
+    }
+  } finally {
+    careLogFetches.delete(plantId);
+  }
+}
+
+// Maps a care_log row to the in-memory careLog entry shape.
+function careLogEntryFromRow(r, ownerMap) {
+  return {
+    id:        r.id,
+    date:      r.date,
+    createdAt: r.created_at,
+    author:    ownerMap[r.household_member_id] ?? t('home.unknownAuthor'),
+    taskId:    r.task_id,
+    taskName:  r.task_name,
+    taskType:  r.task_type,
+  };
+}
+
+// Step 4 of loadFromSupabase: builds plants (with tasks and recent care log),
+// notes and the activity feed from the plant rows, which arrive with tasks,
+// care_log and notes embedded. Pure: no queries, no module-level state.
+function buildPlantData(plantRows, ownerMap) {
   const tasksByPlant = {};
-  for (const t of (taskRows ?? [])) (tasksByPlant[t.plant_id] ??= []).push(t);
   const careLogByPlant = {};
-  for (const r of (careRows ?? [])) (careLogByPlant[r.plant_id] ??= []).push(r);
+  const noteRows = [];
+  for (const p of plantRows) {
+    tasksByPlant[p.id] = p.tasks ?? [];
+    careLogByPlant[p.id] = p.care_log ?? [];
+    noteRows.push(...(p.notes ?? []));
+  }
+  noteRows.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+  // The activity feed used two extra queries; it is now built from these rows.
+  // The feed's newest entries are among each plant's most recent ones (the only
+  // miss would be an entry logged today for a date older than that plant's 50
+  // most recent — not something the app creates).
+  const feedCareRows = plantRows.flatMap(p => p.care_log ?? []);
+  const feedNoteRows = noteRows;
 
-  const loadedNotes = (noteRows ?? []).map(r => ({
+  const loadedNotes = noteRows.map(r => ({
     id:        r.id,
     plantId:   r.plant_id,
     memberId:  r.household_member_id,
@@ -2107,15 +2163,7 @@ async function loadPlantData(plantRows, ownerMap) {
     }));
 
     const careLogRows = careLogByPlant[plantRow.id] ?? [];
-    const careLog = careLogRows.map(r => ({
-      id:        r.id,
-      date:      r.date,
-      createdAt: r.created_at,
-      author:    ownerMap[r.household_member_id] ?? t('home.unknownAuthor'),
-      taskId:    r.task_id,
-      taskName:  r.task_name,
-      taskType:  r.task_type,
-    }));
+    const careLog = careLogRows.map(r => careLogEntryFromRow(r, ownerMap));
 
     return {
       id:               plantRow.id,
@@ -2125,6 +2173,8 @@ async function loadPlantData(plantRows, ownerMap) {
       dateAcquired: plantRow.date_acquired ?? '',
       tasks,
       careLog,
+      // False when older entries may exist beyond the startup limit.
+      careLogComplete: careLogRows.length < CARE_LOG_STARTUP_LIMIT,
     };
   });
 
@@ -2143,7 +2193,7 @@ async function loadActivityFeed() {
   const plantMap = Object.fromEntries(plants.map(p => [p.id, p]));
   const ownerMap = Object.fromEntries(membersCache.map(m => [m.id, m.display_name]));
 
-  const [{ data: careRows }, { data: noteRows }] = await Promise.all([
+  const [{ data: careRows, error: careError }, { data: noteRows, error: noteError }] = await Promise.all([
     supabaseClient
       .from('care_log')
       .select('plant_id, task_name, task_type, household_member_id, created_at')
@@ -2159,7 +2209,18 @@ async function loadActivityFeed() {
       .limit(20),
   ]);
 
+  // A failed refresh (e.g. offline) keeps the feed as it was instead of
+  // emptying Recent Activity.
+  if (careError || noteError) { console.error('loadActivityFeed error:', careError ?? noteError); return; }
   activityFeed = buildActivityFeed(careRows, noteRows, plantMap, ownerMap);
+}
+
+let lastPollRenderDay = new Date().toLocaleDateString('en-CA');
+
+// P7: a cheap fingerprint of what the feed would show, so the 45 s poll can
+// skip the full-screen redraw when nothing changed.
+function activityFeedKey(feed) {
+  return feed.map(i => [i.type, i.sortKey, i.plantId, i.plantName, i.member, i.noteId ?? '', i.note ?? '', i.photoUrl ?? '', i.taskName ?? ''].join('|')).join('\n');
 }
 
 // #418: ambient activity-feed refresh. A single visibility-gated interval that
@@ -2177,7 +2238,17 @@ function startActivityFeedPoll() {
     // Reuse the #260 open-sheet check so a tick never yanks state mid-edit.
     if (document.getElementById('sheet')?.classList.contains('active')) return;
     // #465: teardownSessionState() is the sole defense — no async guards in a timer body (decisions v4)
-    loadActivityFeed().then(() => renderApp());
+    // P7: redraw only when the feed actually changed (it used to rebuild the
+    // whole screen every tick).
+    // Still redraws once when the date changes, so due/overdue states roll over
+    // at midnight on an app left open.
+    const before = activityFeedKey(activityFeed);
+    loadActivityFeed().then(() => {
+      if (activityFeedKey(activityFeed) !== before || todayStr() !== lastPollRenderDay) {
+        lastPollRenderDay = todayStr();
+        renderApp();
+      }
+    });
   }, POLL_INTERVAL_MS);
 }
 
@@ -2622,7 +2693,7 @@ async function saveTaskCompletion(plant, task, completion) {
   };
   plant.careLog.unshift(logEntry);
 
-  plant.careLog = plant.careLog.slice(0, 50);
+  trimCareLog(plant);
 
   // The two writes are independent, so run them in parallel. The insert returns
   // its row id so Undo can delete exactly this entry and nothing else.
@@ -2856,7 +2927,7 @@ async function skipTask(plantId, taskId) {
         taskName: cfg.name,
         taskType: 'skipped',
       });
-      plant.careLog = plant.careLog.slice(0, 50);
+      trimCareLog(plant);
 
       // A failed save reverts and reports itself; drop the skip entry too.
       if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
@@ -2901,7 +2972,7 @@ async function skipTask(plantId, taskId) {
         taskName: cfg.name,
         taskType: 'skipped',
       });
-      plant.careLog = plant.careLog.slice(0, 50);
+      trimCareLog(plant);
 
       // A failed save reverts and reports itself; drop the skip entry too.
       if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
@@ -2955,7 +3026,7 @@ async function skipTask(plantId, taskId) {
       taskName: cfg.name,
       taskType: 'skipped',
     });
-    plant.careLog = plant.careLog.slice(0, 50);
+    trimCareLog(plant);
 
     // A failed save reverts and reports itself; drop the skip entry too.
     if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
@@ -5363,6 +5434,8 @@ function renderNotesTab(plant) {
 
 function renderCareLogTab(plant) {
   let html = '';
+  // P5: older history isn't loaded at startup; fetch it, then this tab redraws.
+  if (plant.careLogComplete === false) ensureFullCareLog(plant.id);
 
   // Build unified list: care_log entries + notes, filtered by the global activeFilter
   const plantNotes = notes.filter(n => n.plantId === plant.id);

@@ -6,7 +6,8 @@ backed by Supabase (Postgres + Storage + Auth + Edge Functions).
 ## Stack & commands
 
 - Build: `vite` (`npm run dev` → http://localhost:5173, `npm run build`)
-- Frontend: vanilla JS, single module `src/app.js` (~6,200 lines), `src/style.css`
+- Frontend: vanilla JS, mainly `src/app.js` (~9,300 lines) plus a few modules
+  it imports (see File layout), `src/style.css`
 - Backend: Supabase. Edge Functions written in TypeScript on Deno.
 - Always run `npm run build` after non-trivial JS edits — fastest parse check.
 - Tests: `npm test` (vitest, `tests/`) — date/recurrence logic of the app and
@@ -48,6 +49,11 @@ state.
 ```
 src/app.js          # ACTIVE app — loaded by index.html. Edit this.
 src/dates.js        # date & recurrence logic, imported by app.js (pure, tested)
+src/i18n.js         # English/Spanish text (TRANSLATIONS), t(), tn(), displayLocale(),
+                    #   weekday/month names; the language changes only via setLocale()
+src/constants.js    # TASK_CONFIG, care icons, timings, VAPID key
+src/devtools.js     # admin-only dev tools; imports what it needs from app.js
+                    #   (app.js exports those names — keep them exported)
 src/style.css       # ACTIVE styles
 supabase/functions/<name>/index.ts   # Edge Functions (no _shared/)
 supabase/functions/get-calendar-feed/logic.ts   # the feed's date/ICS helpers (tested)
@@ -62,7 +68,7 @@ tests/  e2e/        # vitest unit tests / Playwright smoke test
 are pre-Vite remnants. If a brief says "edit `app.js`", confirm it means
 `src/app.js`.
 
-## Module-level state (in src/app.js, ~line 105–115)
+## Module-level state (in src/app.js, the STATE section near the top)
 
 - `currentUserId` — `auth.users.id`
 - `currentMemberId` — `household_members.id` (NOT the auth user id; this is the

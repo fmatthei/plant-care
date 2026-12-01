@@ -1,5 +1,7 @@
 'use strict';
 
+import { createClient } from '@supabase/supabase-js';
+
 // ============================================================
 // CONSTANTS
 // ============================================================
@@ -1328,7 +1330,10 @@ let pendingNotificationHouseholdId = null;
   }
 }
 
-const supabaseClient = window.supabase.createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
+// P4: supabase-js is bundled at a pinned version (package.json) instead of a
+// floating @2 from a CDN, so a new upstream release can't change the live app
+// untested, and startup no longer needs a connection to a third site.
+const supabaseClient = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
 
 const DEFAULT_PLANTS = [
   {
@@ -3270,8 +3275,7 @@ async function deleteNote(noteId) {
       if (inMemNote?.photoUrl) {
         const path = storagePathFromPublicUrl(inMemNote.photoUrl);
         if (path) {
-          const { error: storageErr } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove([path]);
-          if (storageErr) console.error('deleteNote storage cleanup error:', storageErr);
+          await removeStorageFiles([path], 'deleteNote storage cleanup');
         }
       }
     }
@@ -3300,8 +3304,48 @@ async function updateNote(noteId, newText) {
 const PLANT_PHOTOS_BUCKET = 'plant-photos';
 const PHOTO_CAP_PER_PLANT = 5;
 
+// P3: small thumbnails. Every upload also stores a ~240 px copy next to the
+// original, at the same path with ".thumb.jpg" (made on the phone, so no image
+// transformation quota is used). Small <img>s ask for the copy; photos from
+// before this change have none, so a load error falls back to the original
+// (see the 'error' listener registered at startup).
+const THUMB_MAX_DIM = 240;
+
+function thumbPathFor(path) {
+  if (!/\.jpg$/.test(path) || path.endsWith('.thumb.jpg')) return null;
+  return path.replace(/\.jpg$/, '.thumb.jpg');
+}
+
+// Only the app's own uploads (<plant uuid>/<name>.jpg) have a thumbnail copy;
+// anything else (test-assets/, blob: previews) is returned unchanged.
+function thumbUrl(url) {
+  if (!url) return url;
+  const path = storagePathFromPublicUrl(url);
+  if (!path || !/^[0-9a-f-]{36}\/[^/]+\.jpg$/i.test(path) || path.endsWith('.thumb.jpg')) return url;
+  return url.replace(/\.jpg$/, '.thumb.jpg');
+}
+
+// src + fallback attributes for a small photo <img>.
+function thumbSrcAttrs(url) {
+  const t = thumbUrl(url);
+  return t === url
+    ? `src="${escapeHtml(url)}"`
+    : `src="${escapeHtml(t)}" data-thumb-fallback="${escapeHtml(url)}"`;
+}
+
+// A thumbnail that doesn't exist (photo uploaded before thumbnails) falls back
+// to the original once. 'error' doesn't bubble, hence the capture phase.
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement)) return;
+  const full = img.dataset.thumbFallback;
+  if (!full) return;
+  delete img.dataset.thumbFallback;
+  img.src = full;
+}, true);
+
 function plantIconImgHtml(photoUrl, sizePx, radiusCss) {
-  return `<img loading="lazy" src="${escapeHtml(photoUrl)}" alt="" style="width:${sizePx}px;height:${sizePx}px;object-fit:cover;border-radius:${radiusCss};border:1.5px solid #c8c8c8;box-sizing:border-box;display:inline-block;vertical-align:middle;flex-shrink:0;" />`;
+  return `<img loading="lazy" ${thumbSrcAttrs(photoUrl)} alt="" style="width:${sizePx}px;height:${sizePx}px;object-fit:cover;border-radius:${radiusCss};border:1.5px solid #c8c8c8;box-sizing:border-box;display:inline-block;vertical-align:middle;flex-shrink:0;" />`;
 }
 
 async function compressImage(file, maxDim = 1200, quality = 0.8) {
@@ -3333,10 +3377,25 @@ async function compressImage(file, maxDim = 1200, quality = 0.8) {
 
 async function uploadPlantPhoto(blob, plantId) {
   const path = `${plantId}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.jpg`;
-  const { error } = await supabaseClient.storage
-    .from(PLANT_PHOTOS_BUCKET)
-    .upload(path, blob, { contentType: 'image/jpeg', upsert: false });
-  if (error) throw error;
+  const thumbPath = thumbPathFor(path);
+  // File names are unique and never overwritten, so browsers may keep them for
+  // a year (P3; the default was one hour).
+  const opts = { contentType: 'image/jpeg', upsert: false, cacheControl: '31536000' };
+  const bucket = supabaseClient.storage.from(PLANT_PHOTOS_BUCKET);
+  // The thumbnail is made and uploaded alongside the original. Its failure is
+  // only logged: the app then shows the original instead.
+  const thumbUpload = (async () => {
+    const small = await compressImage(blob, THUMB_MAX_DIM, 0.75);
+    if (!small) throw new Error('thumbnail compress failed');
+    const { error } = await bucket.upload(thumbPath, small, opts);
+    if (error) throw error;
+  })().then(() => true, err => { console.error('uploadPlantPhoto: thumbnail failed:', err); return false; });
+  const { error } = await bucket.upload(path, blob, opts);
+  const thumbOk = await thumbUpload;
+  if (error) {
+    if (thumbOk) removeStorageFiles([thumbPath], 'uploadPlantPhoto rollback');
+    throw error;
+  }
   const { data } = supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).getPublicUrl(path);
   return { publicUrl: data.publicUrl, path };
 }
@@ -3345,7 +3404,9 @@ async function uploadPlantPhoto(blob, plantId) {
 // only leaves a file behind, so it is logged, never shown.
 async function removeStorageFiles(paths, context) {
   if (!paths?.length) return;
-  const { error } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove(paths);
+  // Each photo's thumbnail copy goes with it (removing a missing one is fine).
+  const all = [...new Set(paths.flatMap(p => [p, thumbPathFor(p)]).filter(Boolean))];
+  const { error } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove(all);
   if (error) console.error(`${context}: storage remove error:`, error);
 }
 
@@ -3408,8 +3469,7 @@ async function fetchAllPlantPhotos(plantId) {
 async function deletePlantPhoto(photoRow) {
   const path = storagePathFromPublicUrl(photoRow.storage_url);
   if (path) {
-    const { error: storageErr } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove([path]);
-    if (storageErr) console.error('deletePlantPhoto storage error:', storageErr);
+    await removeStorageFiles([path], 'deletePlantPhoto');
   }
   const { error: rowErr } = await supabaseClient.from('plant_photos').delete().eq('id', photoRow.id);
   if (rowErr) console.error('deletePlantPhoto row error:', rowErr);
@@ -3558,8 +3618,7 @@ async function runSaveNoteFlowInner(plantId) {
       loadActivityFeed();
     }
     if (uploadedPath) {
-      const { error: rmErr } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove([uploadedPath]);
-      if (rmErr) console.error('[saveNote] rollback storage error:', rmErr);
+      await removeStorageFiles([uploadedPath], '[saveNote] rollback');
     }
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = t('auth.reset.save'); }
     showToast(t('menu.toast.couldNotSaveTapRetry'));
@@ -4045,7 +4104,7 @@ function renderHomeActivityFeed() {
       if (item.photoUrl) {
         const seen = item.noteId && seenPhotos.includes(item.noteId);
         const dotHtml = seen ? '' : '<span class="activity-thumb-dot"></span>';
-        thumbSlot = `<span class="activity-home-thumb-slot activity-home-thumb-slot--photo">${dotHtml}<img loading="lazy" class="activity-thumb-inline" src="${escapeHtml(item.photoUrl)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(item.photoUrl)}" data-note-id="${escapeHtml(item.noteId ?? '')}" data-plant-id="${escapeHtml(item.plantId ?? '')}" /></span>`;
+        thumbSlot = `<span class="activity-home-thumb-slot activity-home-thumb-slot--photo">${dotHtml}<img loading="lazy" class="activity-thumb-inline" ${thumbSrcAttrs(item.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(item.photoUrl)}" data-note-id="${escapeHtml(item.noteId ?? '')}" data-plant-id="${escapeHtml(item.plantId ?? '')}" /></span>`;
       } else {
         thumbSlot = '<span class="activity-home-thumb-slot"></span>';
       }
@@ -4861,7 +4920,7 @@ function buildHouseholdActivityContent() {
         subtitleText = noteText ? `${plantName} · ${truncated}` : plantName;
         taskIcon     = '💬';
         if (item.photoUrl) {
-          photoThumbHtml = `<span class="care-log-thumb"><img loading="lazy" class="carelog-note-thumb" src="${escapeHtml(item.photoUrl)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(item.photoUrl)}" data-note-id="${escapeHtml(item.id)}" data-plant-id="${escapeHtml(item.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`;
+          photoThumbHtml = `<span class="care-log-thumb"><img loading="lazy" class="carelog-note-thumb" ${thumbSrcAttrs(item.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(item.photoUrl)}" data-note-id="${escapeHtml(item.id)}" data-plant-id="${escapeHtml(item.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`;
         }
       }
 
@@ -5275,7 +5334,7 @@ function renderSummaryTab(plant) {
           : '';
         const bodyHtml = `<span style="font-size:13px;color:#4a4a4a;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px;">${escapeHtml(n.note ?? '')}</span>`;
         const thumbHtml = n.photoUrl
-          ? `<span class="care-log-thumb"><img loading="lazy" class="activity-thumb-inline" src="${escapeHtml(n.photoUrl)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(n.photoUrl)}" /></span>`
+          ? `<span class="care-log-thumb"><img loading="lazy" class="activity-thumb-inline" ${thumbSrcAttrs(n.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(n.photoUrl)}" /></span>`
           : '';
         html += `<div style="margin:0 0 8px;display:flex;align-items:flex-start;gap:10px;background:#fff;border:0.5px solid #e8ede8;border-radius:12px;padding:10px 12px;${isOwn ? 'cursor:pointer;' : ''}" ${rowAction}>
           <span style="width:36px;height:36px;background:#e8f0fb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">💬</span>
@@ -5409,7 +5468,7 @@ function renderNotesTab(plant) {
       : '';
 
     const photoThumbHtml = note.photoUrl
-      ? `<span class="care-log-thumb"><img loading="lazy" class="notes-tab-thumb" src="${escapeHtml(note.photoUrl)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" data-note-id="${escapeHtml(note.id)}" data-plant-id="${escapeHtml(note.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`
+      ? `<span class="care-log-thumb"><img loading="lazy" class="notes-tab-thumb" ${thumbSrcAttrs(note.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" data-note-id="${escapeHtml(note.id)}" data-plant-id="${escapeHtml(note.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`
       : '';
 
     html += `
@@ -5567,7 +5626,7 @@ function renderCareLogNoteRow(note) {
   const preview = note.note.length > 30 ? note.note.slice(0, 30) + '…' : note.note;
 
   const photoThumbHtml = note.photoUrl
-    ? `<span class="care-log-thumb"><img loading="lazy" class="carelog-note-thumb" src="${escapeHtml(note.photoUrl)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" data-note-id="${escapeHtml(note.id)}" data-plant-id="${escapeHtml(note.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`
+    ? `<span class="care-log-thumb"><img loading="lazy" class="carelog-note-thumb" ${thumbSrcAttrs(note.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" data-note-id="${escapeHtml(note.id)}" data-plant-id="${escapeHtml(note.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`
     : '';
 
   return `<div class="carelog-new-row" data-action="carelog-open-edit-note" data-plant="${escapeHtml(note.plantId)}" data-note="${escapeHtml(note.id)}">
@@ -7586,7 +7645,7 @@ function renderAddNoteCoachTip(lastPhoto) {
       : '';
     thumbHtml = `
       <div class="add-note-coach-last">
-        <img loading="lazy" class="add-note-coach-last-thumb" src="${escapeHtml(lastPhoto.storage_url)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(lastPhoto.storage_url)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
+        <img loading="lazy" class="add-note-coach-last-thumb" ${thumbSrcAttrs(lastPhoto.storage_url)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(lastPhoto.storage_url)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
         <div class="add-note-coach-last-label">${t('photos.lastPhoto')}${dateLabel ? ' · ' + escapeHtml(dateLabel) : ''}</div>
       </div>`;
   }
@@ -7643,7 +7702,7 @@ function openSlideshow(plantId, originPhotoId) {
   let currentIndex = 0;
 
   const plantTileHtml = plant.photoUrl
-    ? `<span class="slideshow-plant-tile"><img loading="lazy" src="${escapeHtml(plant.photoUrl)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" /></span>`
+    ? `<span class="slideshow-plant-tile"><img loading="lazy" ${thumbSrcAttrs(plant.photoUrl)} alt="" style="width:100%;height:100%;object-fit:cover;display:block;" /></span>`
     : `<span class="slideshow-plant-tile">${escapeHtml(plant.emoji ?? '🪴')}</span>`;
 
   const overlay = document.createElement('div');
@@ -7824,11 +7883,11 @@ function openPhotoFullscreen(url, noteId = null, plantId = null, bare = false) {
   const photoCount = photoSequence.length;
 
   const plantTileInner = currentPlant?.photoUrl
-    ? `<img loading="lazy" src="${escapeHtml(currentPlant.photoUrl)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+    ? `<img loading="lazy" ${thumbSrcAttrs(currentPlant.photoUrl)} alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />`
     : escapeHtml(currentPlant?.emoji ?? '🪴');
 
   const thumbsHtml = photoSequence.map(n =>
-    `<img loading="lazy" class="photo-fullscreen-thumb" src="${escapeHtml(n.photoUrl)}" alt="" />`
+    `<img loading="lazy" class="photo-fullscreen-thumb" ${thumbSrcAttrs(n.photoUrl)} alt="" />`
   ).join('');
 
   const div = document.createElement('div');
@@ -7987,7 +8046,7 @@ async function renderManagePhotosSheet(plantId) {
       : '';
     return `
       <div class="manage-photos-row" data-photo-id="${escapeHtml(p.id)}">
-        <img loading="lazy" class="manage-photos-thumb" src="${escapeHtml(p.storage_url)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(p.storage_url)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
+        <img loading="lazy" class="manage-photos-thumb" ${thumbSrcAttrs(p.storage_url)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(p.storage_url)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
         <div class="manage-photos-date">${escapeHtml(date)}</div>
         <button class="manage-photos-delete" data-action="manage-photos-delete" data-photo-id="${escapeHtml(p.id)}" data-plant="${escapeHtml(plantId)}" data-note-id="${escapeHtml(p.note_id ?? '')}" data-url="${escapeHtml(p.storage_url ?? '')}">${t('photos.delete')}</button>
       </div>`;
@@ -8002,7 +8061,7 @@ function renderEditNotePhotoSection(note, lastPhoto, photoMeta) {
       : '';
     return `
       <div style="display:flex;align-items:center;gap:12px;padding:8px;background:#fff;border:1px solid #e4e9e0;border-radius:10px;">
-        <img loading="lazy" class="notes-tab-thumb" src="${escapeHtml(note.photoUrl)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
+        <img loading="lazy" class="notes-tab-thumb" ${thumbSrcAttrs(note.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
         <div style="flex:1;font-size:13px;color:#1a2e1f;">${escapeHtml(dateLabel)}</div>
         <button class="manage-photos-delete" data-action="edit-note-delete-photo">${t('photos.delete')}</button>
       </div>`;
@@ -8019,7 +8078,7 @@ function renderEditNotePhotoSection(note, lastPhoto, photoMeta) {
           <div class="add-note-coach-body" style="color:#2a5a8a;">${t('notes.coach.bodyAlt')}</div>
         </div>
         <div class="add-note-coach-last">
-          <img loading="lazy" class="add-note-coach-last-thumb" src="${escapeHtml(lastPhoto.storage_url)}" alt="" data-action="add-note-view-photo" data-url="${escapeHtml(lastPhoto.storage_url)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
+          <img loading="lazy" class="add-note-coach-last-thumb" ${thumbSrcAttrs(lastPhoto.storage_url)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(lastPhoto.storage_url)}" style="width:56px;height:56px;border-radius:8px;border:1.5px solid #7a907f;" />
           <div class="add-note-coach-last-label" style="color:#5a82aa;">${t('photos.lastPhoto')}${dateLabel ? ' · ' + escapeHtml(dateLabel) : ''}</div>
         </div>
       </div>`;
@@ -8183,7 +8242,7 @@ function renderEditPlantStep2Html(plant) {
   let sublabel;
   if (sd.editIconMode === 'photo') {
     const photoSrc = sd.pendingPlantPhoto?.previewUrl ?? sd.editExistingPhotoUrl ?? '';
-    iconHtml = `<img loading="lazy" src="${escapeHtml(photoSrc)}" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:8px;border:1.5px solid #c8c8c8;flex-shrink:0;display:block;box-sizing:border-box;" />`;
+    iconHtml = `<img loading="lazy" ${thumbSrcAttrs(photoSrc)} alt="" style="width:40px;height:40px;object-fit:cover;border-radius:8px;border:1.5px solid #c8c8c8;flex-shrink:0;display:block;box-sizing:border-box;" />`;
     sublabel = t('editPlant.sublabelPhoto');
   } else {
     const emoji = sd.selectedEmoji ?? plant.emoji ?? '🪴';
@@ -11499,6 +11558,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   supabaseClient.auth.onAuthStateChange(async (event, session) => {
+    try {
+      await handleAuthEvent(event, session);
+    } finally {
+      // P4: PostHog's library is fetched only now, once the first screen (Home,
+      // login, can't-connect…) is drawn, so it doesn't compete with the app's
+      // own startup requests. Calls made before this were queued, not lost.
+      if (event === 'INITIAL_SESSION' || event === 'PASSWORD_RECOVERY') window.__startPostHog?.();
+    }
+  });
+});
+
+async function handleAuthEvent(event, session) {
+  {
     if (event === 'PASSWORD_RECOVERY') {
       inRecovery = true;
       renderPasswordResetScreen();
@@ -11519,5 +11591,5 @@ document.addEventListener('DOMContentLoaded', async () => {
     // The iOS install gate lives in routeAfterAuth() (#321) — the single
     // chokepoint all post-auth paths funnel through.
     await routeAfterAuth();
-  });
-});
+  }
+}

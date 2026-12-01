@@ -1,4 +1,10 @@
-import { createClient } from 'npm:@supabase/supabase-js@2';
+// Pinned (an unpinned npm: import broke notify-care-log once). Same version as the app.
+import { createClient } from 'npm:@supabase/supabase-js@2.120.0';
+// Date, recurrence and ICS helpers live in logic.ts so tests can load them.
+import {
+  todayStr, addDays, daysBetween, computeNextDue, enumerateOccurrences,
+  icsDate, toHHMM, floatingDateTime, utcStamp, escapeIcsText, buildIcs, feedEtag, etagMatches,
+} from './logic.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -41,210 +47,6 @@ const VTIMEZONE_BLOCK: string[] = [
   'END:STANDARD',
   'END:VTIMEZONE',
 ];
-
-function todayStr(): string {
-  // Anchor to America/Santiago, NOT the runtime TZ. Supabase Edge runs with
-  // TZ=UTC, so a bare toLocaleDateString('en-CA') rolls the date at 00:00 UTC
-  // (= 20:00 Santiago, UTC−4) and drops the current local day's events ~4h
-  // early. The explicit timeZone makes the anchor independent of TZ=UTC. (The
-  // identical helper in src/app.js:600 is intentionally left bare — it runs in
-  // the device's local zone, which is already correct. Do not sync this back.)
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Santiago' });
-}
-
-function addDays(dateStr: string, n: number): string {
-  const d = new Date(dateStr + 'T12:00:00');
-  d.setDate(d.getDate() + n);
-  return d.toISOString().split('T')[0];
-}
-
-function daysBetween(a: string, b: string): number {
-  const msPerDay = 1000 * 60 * 60 * 24;
-  return Math.round(
-    (new Date(b + 'T12:00:00').getTime() - new Date(a + 'T12:00:00').getTime()) / msPerDay,
-  );
-}
-
-function nextWeekdayOccurrence(days: number[], skipToday = false, anchor = todayStr()): string {
-  if (!days || days.length === 0) return anchor;
-  const anchorDow = new Date(anchor + 'T12:00:00').getDay();
-  for (let d = skipToday ? 1 : 0; d <= 7; d++) {
-    if (days.includes((anchorDow + d) % 7)) return addDays(anchor, d);
-  }
-  return anchor;
-}
-
-// Returns the first yearly occurrence of month/day (1-based month) on or after
-// fromDate. Steps by calendar year via setFullYear (NOT addDays(·,365), which
-// drifts a day per leap year), so the month/day is preserved exactly. JS Date
-// normalizes an out-of-range day, so a Feb-29 anchor resolves to Mar 1 in
-// non-leap years. Noon-anchored, matching addDays()'s DST/UTC-safe convention.
-function nextYearlyOccurrence(month: number, day: number, fromDate = todayStr()): string {
-  const fromYear = Number(fromDate.slice(0, 4));
-  const occ = (y: number): string => {
-    const d = new Date(fromDate + 'T12:00:00');
-    d.setFullYear(y, month - 1, day);
-    return d.toISOString().split('T')[0];
-  };
-  const thisYear = occ(fromYear);
-  return thisYear >= fromDate ? thisYear : occ(fromYear + 1);
-}
-
-function computeNextDue(task: any): string | null {
-  if (task.next_due_override) {
-    const recType = task.recurrence?.type ?? 'interval';
-    if (recType === 'weekdays') {
-      const days = task.recurrence?.days ?? [];
-      if (days.includes(new Date(task.next_due_override + 'T12:00:00').getDay())) {
-        return task.next_due_override;
-      }
-      return nextWeekdayOccurrence(days, false, task.next_due_override);
-    }
-    // yearly override is a literal date (like interval/one-off): return as-is.
-    return task.next_due_override;
-  }
-  const recType = task.recurrence?.type ?? 'interval';
-  if (recType === 'one-off') {
-    return task.last_done ? null : todayStr();
-  }
-  if (recType === 'weekdays') {
-    const skipToday = task.last_done === todayStr();
-    return nextWeekdayOccurrence(task.recurrence?.days ?? [], skipToday);
-  }
-  if (recType === 'yearly') {
-    // Once completed (last_done set), a yearly task always advances to the anchor
-    // in the year AFTER last_done's year — whether completion was before, on, or
-    // after this year's anchor (#401-8). With no last_done, use this year's anchor
-    // if it hasn't passed relative to today, else next year's (Build 1 behavior).
-    // Feb 29 → Mar 1 fallback comes from nextYearlyOccurrence in both paths.
-    if (task.last_done) {
-      const nextYear = Number(task.last_done.slice(0, 4)) + 1;
-      return nextYearlyOccurrence(task.recurrence?.month, task.recurrence?.day, `${nextYear}-01-01`);
-    }
-    return nextYearlyOccurrence(task.recurrence?.month, task.recurrence?.day);
-  }
-  if (!task.last_done) return todayStr();
-  return addDays(task.last_done, task.recurrence?.every ?? 7);
-}
-
-// Enumerate every occurrence of a task within a window. Computes the first
-// occurrence via computeNextDue() once, then steps forward by recurrence type —
-// porting the validated steppers in src/app.js (Summary "Upcoming" :2935–2974,
-// intervalOccurrencesAfterToday :3739, weekdayOccurrencesAfterToday :3752).
-// Returns YYYY-MM-DD strings in ascending order. Windowed mode (`until`) is the
-// only mode implemented; `count` is reserved for later.
-function enumerateOccurrences(
-  task: any,
-  opts: { until?: string; from?: string; count?: number },
-): string[] {
-  const first = computeNextDue(task);
-  if (first === null) return [];
-
-  const until = opts.until;
-  if (!until) return [];                 // only windowed mode is implemented
-
-  const recType = task.recurrence?.type ?? 'interval';
-
-  // one-off: a single occurrence, emitted iff inside the window. Never step.
-  if (recType === 'one-off') {
-    return first <= until ? [first] : [];
-  }
-
-  // yearly: a single occurrence per year. `first` is already the next yearly
-  // occurrence (computeNextDue → nextYearlyOccurrence). Emitted UNCONDITIONALLY,
-  // ignoring the 14-day `until` bound (#446): yearly tasks are seasonal and
-  // usually fall months out, so window-gating them made them invisible in the
-  // synced calendar for most of the year. `first` is always on/after today, so
-  // the caller's windowStart post-filter never drops it. Never step.
-  if (recType === 'yearly') {
-    return [first];
-  }
-
-  if (first > until) return [];
-
-  // weekday: step day-by-day from first, collecting cursors whose weekday is
-  // selected. `first` is already a valid selected weekday (the override
-  // start-boundary snap was consumed by computeNextDue) — do not re-resolve the
-  // override mid-loop.
-  if (recType === 'weekdays') {
-    const days = task.recurrence?.days ?? [];
-    if (days.length === 0) return [];
-    const out: string[] = [];
-    // Backward pre-pass (#307): linger for the same 2-day trailing window the
-    // interval/one-off paths get. Walk back from `first` to `opts.from`
-    // (= windowStart), prepending past selected-weekday dates in ascending
-    // order. Skipped entirely when next_due_override is set — there `first` is
-    // the override-snapped start boundary, and emitting anything before it would
-    // surface the task ahead of its start. Floored at last_done (exclusive) so a
-    // weekday occurrence already completed inside the window is not resurfaced.
-    if (opts.from && !task.next_due_override) {
-      const back: string[] = [];
-      let cursor = addDays(first, -1);
-      while (cursor >= opts.from) {
-        if (
-          (!task.last_done || cursor > task.last_done) &&
-          days.includes(new Date(cursor + 'T12:00:00').getDay())
-        ) {
-          back.push(cursor);
-        }
-        cursor = addDays(cursor, -1);
-      }
-      back.reverse();          // collected newest-first; restore ascending order
-      out.push(...back);
-    }
-    let cursor = first;
-    while (cursor <= until) {
-      if (days.includes(new Date(cursor + 'T12:00:00').getDay())) out.push(cursor);
-      cursor = addDays(cursor, 1);
-    }
-    return out;
-  }
-
-  // interval: step by `every` days from first. addDays anchors at noon
-  // (T12:00:00), so the lattice never drifts across DST.
-  const every = task.recurrence?.every ?? 7;
-  if (every <= 0) return [first];
-  const out: string[] = [];
-  let cursor = first;
-  while (cursor <= until) {
-    out.push(cursor);
-    cursor = addDays(cursor, every);
-  }
-  return out;
-}
-
-function icsDate(dateStr: string): string {
-  return dateStr.replaceAll('-', '');
-}
-
-// Normalize a Postgres `time` value ("20:00:00") or HH:MM to HH:MM, with fallback.
-function toHHMM(t: string | null | undefined, fallback: string): string {
-  if (!t) return fallback;
-  return String(t).slice(0, 5);
-}
-
-// Build a floating-datetime stamp (YYYYMMDDTHHmmss, no Z) for `dateStr` at `hhmm`
-// plus `offsetMin` minutes, rolling the date forward/back across midnight as needed.
-function floatingDateTime(dateStr: string, hhmm: string, offsetMin = 0): string {
-  const [h, m] = hhmm.split(':').map(Number);
-  let total = h * 60 + m + offsetMin;
-  let dayOffset = 0;
-  while (total >= 1440) { total -= 1440; dayOffset++; }
-  while (total < 0) { total += 1440; dayOffset--; }
-  const date = dayOffset === 0 ? dateStr : addDays(dateStr, dayOffset);
-  const hh = String(Math.floor(total / 60)).padStart(2, '0');
-  const mm = String(total % 60).padStart(2, '0');
-  return `${icsDate(date)}T${hh}${mm}00`;
-}
-
-// Current UTC instant as YYYYMMDDTHHmmssZ (RFC 5545 DTSTAMP format).
-function utcStamp(): string {
-  return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-}
-
-function escapeIcsText(str: string): string {
-  return str.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
-}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -306,15 +108,14 @@ Deno.serve(async (req) => {
     weekendTime = fm?.calendar_weekend_time ? toHHMM(fm.calendar_weekend_time, '20:00') : null;
   }
 
-  // Household name for the calendar title/description.
-  const { data: household } = await supabase
+  // Household name (for the calendar title) and the tasks joined with plants
+  // don't depend on each other, so they are fetched in parallel.
+  const householdQuery = supabase
     .from('households')
     .select('name')
     .eq('id', resolvedHouseholdId)
     .single();
-  const householdName = household?.name ?? 'Household';
 
-  // Query tasks joined with plants
   let query = supabase
     .from('tasks')
     .select('*, plants!inner(name, emoji, household_id, deleted_at)')
@@ -327,7 +128,9 @@ Deno.serve(async (req) => {
     query = query.eq('owner_id', memberId);
   }
 
-  const { data: tasks, error: tasksError } = await query;
+  const [{ data: household }, { data: tasks, error: tasksError }] =
+    await Promise.all([householdQuery, query]);
+  const householdName = household?.name ?? 'Household';
 
   if (tasksError) {
     console.error('get-calendar-feed: tasks fetch error:', tasksError);
@@ -429,7 +232,23 @@ Deno.serve(async (req) => {
 
   lines.push('END:VCALENDAR');
 
-  const icsString = lines.join('\r\n');
+  // Conditional GET: the ETag is a hash of everything a calendar app shows
+  // (all lines but DTSTAMP), so a client that already has this exact feed gets
+  // an empty 304 instead of the full body. The feed is still computed fresh on
+  // every request; only the download is saved.
+  const etag = await feedEtag(lines);
+  const cacheHeaders = {
+    // no-cache forces caches to revalidate with the origin before serving, so
+    // a fixed feed URL can never serve a stale body indefinitely (#429/#430).
+    'Cache-Control': 'no-cache, must-revalidate',
+    'ETag': etag,
+  };
+  if (etagMatches(req.headers.get('If-None-Match'), etag)) {
+    return new Response(null, { status: 304, headers: { ...CORS_HEADERS, ...cacheHeaders } });
+  }
+
+  // Lines over 75 bytes are folded, as RFC 5545 requires.
+  const icsString = buildIcs(lines);
 
   // Last-Modified (#430): best-effort freshness signal for downstream caches,
   // notably Google Calendar's server-side ICS cache (see #429). `tasks` has no
@@ -437,8 +256,7 @@ Deno.serve(async (req) => {
   // we do have: tasks.created_at (a task was added) and care_log.created_at (a
   // task was marked done, which shifts its occurrence dates). Pure task edits
   // (rename / time change) aren't captured — acceptable, because Cache-Control
-  // below forces revalidation regardless and the body is always recomputed fresh
-  // (there is no conditional-GET / 304 path in this handler).
+  // forces revalidation and the ETag above does reflect them.
   let lastModifiedMs = 0;
   for (const t of (tasks ?? []) as any[]) {
     if (t.created_at) lastModifiedMs = Math.max(lastModifiedMs, Date.parse(t.created_at));
@@ -461,9 +279,7 @@ Deno.serve(async (req) => {
       ...CORS_HEADERS,
       'Content-Type': 'text/calendar; charset=utf-8',
       'Content-Disposition': 'inline; filename="plant-care.ics"',
-      // no-cache forces caches to revalidate with the origin before serving, so
-      // a fixed feed URL can never serve a stale body indefinitely (#429/#430).
-      'Cache-Control': 'no-cache, must-revalidate',
+      ...cacheHeaders,
       'Last-Modified': lastModified,
     },
   });

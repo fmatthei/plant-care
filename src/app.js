@@ -1,6 +1,10 @@
 'use strict';
 
 import { createClient } from '@supabase/supabase-js';
+import {
+  todayStr, daysBetween, addDays, nextWeekdayOccurrence, nextYearlyOccurrence,
+  computeNextDue, taskOccursOnDate, getMondayOfWeek, getSundayOfWeek,
+} from './dates.js';
 
 // ============================================================
 // CONSTANTS
@@ -2473,16 +2477,6 @@ function lastCareLabel(plant) {
   return `<div class="last-care-line">${t('home.lastCare')} ${escapeHtml(entry.taskName)} · ${when}</div>`;
 }
 
-function todayStr() {
-  return new Date().toLocaleDateString('en-CA');
-}
-
-// Returns b - a in whole days
-function daysBetween(a, b) {
-  const msPerDay = 1000 * 60 * 60 * 24;
-  return Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / msPerDay);
-}
-
 // Formats an ISO timestamp as "2h ago", "Yesterday", "Mar 28", etc.
 function formatActivityTime(isoStr) {
   if (!isoStr) return '';
@@ -2510,104 +2504,6 @@ function relativeDaysLabel(dateStr) {
   if (diff <= 0)  return t('relativeTime.today');
   if (diff === 1) return t('relativeTime.yesterday');
   return tn('relativeTime.daysAgo', diff);
-}
-
-function addDays(dateStr, n) {
-  const d = new Date(dateStr + 'T12:00:00');
-  d.setDate(d.getDate() + n);
-  return d.toISOString().split('T')[0];
-}
-
-// Returns the nearest upcoming date (today or future) matching one of the given weekday numbers (0=Sun)
-function nextWeekdayOccurrence(days, skipToday = false, anchor = todayStr()) {
-  if (!days || days.length === 0) return anchor;
-  const anchorDow = new Date(anchor + 'T12:00:00').getDay();
-  for (let d = skipToday ? 1 : 0; d <= 7; d++) {
-    if (days.includes((anchorDow + d) % 7)) return addDays(anchor, d);
-  }
-  return anchor;
-}
-
-// Returns the first yearly occurrence of month/day (1-based month) on or after
-// fromDate. Steps by calendar year via setFullYear (NOT addDays(·,365), which
-// drifts a day per leap year), so the month/day is preserved exactly. JS Date
-// normalizes an out-of-range day, so a Feb-29 anchor resolves to Mar 1 in
-// non-leap years. Noon-anchored, matching addDays()'s DST/UTC-safe convention.
-function nextYearlyOccurrence(month, day, fromDate = todayStr()) {
-  const fromYear = Number(fromDate.slice(0, 4));
-  const occ = (y) => {
-    const d = new Date(fromDate + 'T12:00:00');
-    d.setFullYear(y, month - 1, day);
-    return d.toISOString().split('T')[0];
-  };
-  const thisYear = occ(fromYear);
-  return thisYear >= fromDate ? thisYear : occ(fromYear + 1);
-}
-
-// Computes the next due date for a task (ignoring pause state)
-function computeNextDue(task) {
-  if (task.nextDueOverride) {
-    const recType = task.recurrenceType ?? 'interval';
-    if (recType === 'weekdays') {
-      const days = task.weekdays ?? [];
-      if (days.includes(new Date(task.nextDueOverride + 'T12:00:00').getDay())) {
-        return task.nextDueOverride;
-      }
-      return nextWeekdayOccurrence(days, false, task.nextDueOverride);
-    }
-    // yearly override is a literal date (like interval/one-off): return as-is.
-    return task.nextDueOverride;
-  }
-  const recType = task.recurrenceType ?? 'interval';
-  if (recType === 'one-off') {
-    // null = complete (never show as due); todayStr() = pending (always due until done)
-    return task.lastDone ? null : todayStr();
-  }
-  if (recType === 'weekdays') {
-    const skipToday = task.lastDone === todayStr();
-    return nextWeekdayOccurrence(task.weekdays ?? [], skipToday);
-  }
-  if (recType === 'yearly') {
-    // Once completed (lastDone set), a yearly task always advances to the anchor
-    // in the year AFTER lastDone's year — whether completion was before, on, or
-    // after this year's anchor (#401-8). With no lastDone, use this year's anchor
-    // if it hasn't passed relative to today, else next year's (Build 1 behavior).
-    // Feb 29 → Mar 1 fallback comes from nextYearlyOccurrence in both paths.
-    if (task.lastDone) {
-      const nextYear = Number(task.lastDone.slice(0, 4)) + 1;
-      return nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, `${nextYear}-01-01`);
-    }
-    return nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay);
-  }
-  if (!task.lastDone) return todayStr();
-  return addDays(task.lastDone, task.frequencyDays);
-}
-
-// True if task has a recurrence occurrence on dateStr, projecting forward from its next due date.
-// Used by the Caring tab Upcoming section to render every occurrence within the 7-day window.
-function taskOccursOnDate(task, dateStr) {
-  const recType = task.recurrenceType ?? 'interval';
-  const first = computeNextDue(task);
-  if (first === null) return false;
-  if (recType === 'one-off') return first === dateStr;
-  if (first === dateStr) return true;
-  if (dateStr < first) return false;
-  if (recType === 'weekdays') {
-    const weekdays = task.weekdays ?? [];
-    if (weekdays.length === 0) return false;
-    const dow = new Date(dateStr + 'T12:00:00').getDay();
-    return weekdays.includes(dow);
-  }
-  if (recType === 'yearly') {
-    // Occurs on dateStr iff it is the anchor's occurrence for dateStr's own year
-    // (leap-year fallback respected: Feb 29 → Mar 1 in non-leap years).
-    const year = dateStr.slice(0, 4);
-    const occ  = nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, `${year}-01-01`);
-    return occ === dateStr;
-  }
-  const interval = task.frequencyDays;
-  if (!interval || interval <= 0) return false;
-  return daysBetween(first, dateStr) % interval === 0;
 }
 
 // Positive = days remaining, 0 = due today, negative = overdue, Infinity = complete (one-off done)
@@ -2704,15 +2600,6 @@ function formatNoteDate(isoStr) {
   const d = new Date(isoStr);
   return d.toLocaleDateString(displayLocale(), { month: 'short', day: 'numeric', year: 'numeric' })
     + ' ' + d.toLocaleTimeString(displayLocale(), { hour: 'numeric', minute: '2-digit' });
-}
-
-// Returns the ISO date string of the Monday of the week containing dateStr
-function getMondayOfWeek(dateStr) {
-  const d = new Date(dateStr + 'T12:00:00');
-  const dow = d.getDay(); // 0=Sun, 1=Mon...
-  const diff = dow === 0 ? -6 : 1 - dow;
-  d.setDate(d.getDate() + diff);
-  return d.toISOString().split('T')[0];
 }
 
 // ============================================================
@@ -6105,13 +5992,6 @@ function openConfirmCompleteSheet(plantId, task, assignee) {
 // ============================================================
 // RESCHEDULE PROMPT (off-schedule mark-done)
 // ============================================================
-
-// Sunday of the week containing dateStr (Sun=0…Sat=6)
-function getSundayOfWeek(dateStr) {
-  const d = new Date(dateStr + 'T12:00:00');
-  d.setDate(d.getDate() - d.getDay());
-  return d.toISOString().split('T')[0];
-}
 
 // The first `count` occurrence dates strictly after today on the sequence
 // anchorDate, +interval, +2*interval, … (anchorDate itself counts when it is

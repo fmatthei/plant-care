@@ -9,6 +9,11 @@ backed by Supabase (Postgres + Storage + Auth + Edge Functions).
 - Frontend: vanilla JS, single module `src/app.js` (~6,200 lines), `src/style.css`
 - Backend: Supabase. Edge Functions written in TypeScript on Deno.
 - Always run `npm run build` after non-trivial JS edits — fastest parse check.
+- Tests: `npm test` (vitest, `tests/`) — date/recurrence logic of the app and
+  the calendar feed, run in several time zones; under a second. Run it after
+  any date change. `npm run test:smoke` (Playwright, `e2e/`) — mark done → Undo
+  → Skip in the QA household via the dev server and installed Chrome; it
+  restores the QA data itself.
 
 ## QA / live verification
 
@@ -42,8 +47,11 @@ state.
 
 ```
 src/app.js          # ACTIVE app — loaded by index.html. Edit this.
+src/dates.js        # date & recurrence logic, imported by app.js (pure, tested)
 src/style.css       # ACTIVE styles
 supabase/functions/<name>/index.ts   # Edge Functions (no _shared/)
+supabase/functions/get-calendar-feed/logic.ts   # the feed's date/ICS helpers (tested)
+tests/  e2e/        # vitest unit tests / Playwright smoke test
 .env                # VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
 
 /app.js             # LEGACY (~2,200 lines) — NOT loaded. Do not edit.
@@ -70,25 +78,30 @@ should query Supabase directly, not assume any of this state.
 ## Date & recurrence invariants — DO NOT BREAK
 
 - Storage / computation locale: **`en-CA`** (produces `YYYY-MM-DD`). See
-  `todayStr()` at `:496`.
+  `todayStr()` and `dateKey()` in `src/dates.js`. Format a computed `Date` back
+  with `dateKey(d)`, never `d.toISOString().split('T')[0]` (UTC; a day early in
+  UTC+13/+14).
 - Display locale: `en-US` for human-readable dates only.
 - All date math anchors strings at noon: `new Date(dateStr + 'T12:00:00')`.
   This is DST/UTC-safe — do not rewrite it to use `Date.UTC()` or naked
   `new Date(dateStr)` (which parses as UTC midnight and shifts the day west of
   the prime meridian).
-- Single source of truth for next-due: `computeNextDue(task)` at `:539`.
-  Branches on `recurrenceType`: `'interval'` | `'weekdays'` | `'one-off'`.
+- Single source of truth for next-due: `computeNextDue(task)` in `src/dates.js`.
+  Branches on `recurrenceType`: `'interval'` | `'weekdays'` | `'one-off'` | `'yearly'`.
+  An interval task with no `every` counts as 7 days (both copies).
   `task.next_due_override` wins for interval and one-off tasks (returned directly).
   For weekday tasks, the override is treated as a start boundary — `computeNextDue()`
   snaps it to the first selected weekday on or after that date. The override date
   itself is only returned if it is one of the selected weekdays.
 - A TypeScript port of this function lives in
-  `supabase/functions/get-calendar-feed/index.ts` and must stay in sync.
+  `supabase/functions/get-calendar-feed/logic.ts` and must stay in sync.
   ⚠️ Any brief that touches `computeNextDue()` or `nextWeekdayOccurrence()` in
-  `src/app.js` must explicitly instruct Claude Code to apply the identical change
+  `src/dates.js` must explicitly instruct Claude Code to apply the identical change
   to the Edge Function. The two files use different property shapes
   (`task.nextDueOverride` vs `task.next_due_override`, `task.weekdays` vs
-  `task.recurrence?.days`) but the logic must mirror exactly.
+  `task.recurrence?.days`) but the logic must mirror exactly. `tests/date-cases.js`
+  holds one set of cases that `npm test` runs against both — add a case there
+  for any behavior change.
 
 ## Supabase
 

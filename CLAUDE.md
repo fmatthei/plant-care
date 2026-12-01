@@ -27,9 +27,9 @@ build/type-check), drive the browser against a seeded QA household:
 2. Drive it with the Playwright MCP tools (`browser_navigate`, `browser_snapshot`,
    `browser_click`, `browser_type`, …). `browser_snapshot`'s accessibility tree is
    more reliable than screenshots for locating elements by `ref`.
-3. Sign in at the login screen with the QA test account:
-   - Email: `qa-bot@plantcare.test`
-   - Password: `QaBot2026!Test`
+3. Sign in at the login screen with the QA test account. Its email and password
+   are `QA_EMAIL` / `QA_PASSWORD` in the git-ignored `.env` (never commit them;
+   this repo is public and the account signs in to the production database).
    - This lands in the **QA Bot** household (plant "QA Fern 6", an overdue interval
      "Watering (Example)" task). Top-level nav is **🌿 My Plants** / **✅ Caring**;
      the Upcoming list lives on the Caring tab.
@@ -40,9 +40,9 @@ Edit Task sheet. After cleanup, reload the page to confirm the in-memory
 `activityFeed` (which does not always refresh on undo) matches the restored DB
 state.
 
-> The QA credential above is a throwaway shared test account, intentionally
-> checked in for reviewer/agent convenience. Do not reuse it elsewhere or point it
-> at real data.
+> The QA account is a throwaway shared test account. Do not reuse its password
+> elsewhere or point it at real data. Its old password was public in this repo
+> and was changed on 2026-12-01.
 
 ## File layout — what's live, what's dead
 
@@ -58,7 +58,7 @@ src/style.css       # ACTIVE styles
 supabase/functions/<name>/index.ts   # Edge Functions (no _shared/)
 supabase/functions/get-calendar-feed/logic.ts   # the feed's date/ICS helpers (tested)
 tests/  e2e/        # vitest unit tests / Playwright smoke test
-.env                # VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
+.env                # VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, QA_EMAIL, QA_PASSWORD
 
 /app.js             # LEGACY (~2,200 lines) — NOT loaded. Do not edit.
 /config.js          # LEGACY — NOT imported anywhere. Do not edit.

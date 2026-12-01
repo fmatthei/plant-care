@@ -92,9 +92,14 @@ should query Supabase directly, not assume any of this state.
 
 ## Supabase
 
-- Client init: `src/app.js:54` reads `import.meta.env.VITE_SUPABASE_URL` /
-  `VITE_SUPABASE_ANON_KEY`. Use the same env vars when constructing Edge
-  Function URLs from the frontend.
+- Client init: `src/app.js` imports `createClient` from `@supabase/supabase-js`
+  (bundled, pinned to an exact version in `package.json`; it's split into its
+  own `supabase-*.js` chunk by `vite.config.js`) and reads
+  `import.meta.env.VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`. Use the same
+  env vars when constructing Edge Function URLs from the frontend.
+- Updating supabase-js is deliberate: bump the exact version, `npm run build`,
+  and exercise the app. Pin `npm:` versions in Edge Functions too — an unpinned
+  `npm:web-push` broke `notify-care-log` when 4.0.0 shipped.
 - Schema (relevant subset):
   - `households(id, name)`
   - `household_members(id, household_id, user_id, display_name, color, deleted_at)`
@@ -140,6 +145,12 @@ should query Supabase directly, not assume any of this state.
   `note.photoUrl` mutation.
 - Upload: `uploadPlantPhoto(blob, plantId)` returns `{publicUrl, path}`.
 - Compression: `compressImage(file, 1200, 0.8)` before upload.
+- Thumbnails: `uploadPlantPhoto` also uploads a ~240 px copy at the same path
+  with `.thumb.jpg` (made on the phone; no Supabase image transforms). Small
+  `<img>`s use `thumbSrcAttrs(url)`, which falls back to the original when no
+  thumbnail exists (photos from before Dec 2026, `test-assets/`). Full-screen
+  views use the original. `removeStorageFiles()` deletes a photo's thumbnail
+  with it — use it for any storage removal. Uploads are cached for a year.
 
 ## Unified thumbnail style
 
@@ -174,7 +185,11 @@ thumbnail, edit the inline `style` on the `<img>`, not the class.
 
 - Project token: `phc_krWWP8MENsyRqoG8QNe6xorFJRfwUiqG2GCsWgJNRVDH`
 - API host: `https://us.i.posthog.com`
-- Snippet is in `index.html` `<head>`.
+- Snippet is in `index.html` `<head>`. It is edited so `init()` only sets up
+  the queueing stubs; the library loads when the app calls
+  `window.__startPostHog()` after its first screen (in the
+  `onAuthStateChange` handler), with an 8 s fallback. Calls made before that
+  are queued and sent once it loads. Skipped entirely on localhost.
 - `posthog.identify()` is called at the end of `loadFromSupabase()` and inside
   the empty-household early-return branch. Uses `currentUserId` as distinct ID.
   Properties: `display_name`, `household_id`, `household_name`.

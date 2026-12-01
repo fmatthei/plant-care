@@ -125,6 +125,7 @@ async function routeAfterAuth() {
   // #418: begin the ambient feed poll now that a session is loaded. Idempotent —
   // only the first successful load starts it; later loads (household switch) reuse it.
   startActivityFeedPoll();
+  startLiveUpdates();
 
   const currentMember = membersCache.find(m => m.id === currentMemberId);
   if (!currentMember?.display_name) {
@@ -368,6 +369,7 @@ async function handleNotificationTapped(targetHouseholdId) {
 // those keys; nulling the id below is what resolves it.)
 function teardownSessionState() {
   stopActivityFeedPoll();
+  stopLiveUpdates();
   // #465: #sheet lives outside #app, so renderLoginScreen() (which only replaces
   // #app.innerHTML) can never clear a lingering `.active`. A stuck one would bail
   // poll guard 3 on every tick, permanently and silently.
@@ -1109,6 +1111,79 @@ function stopActivityFeedPoll() {
   if (activityFeedPollTimer === null) return;
   clearInterval(activityFeedPollTimer);
   activityFeedPollTimer = null;
+}
+
+// Live updates (Supabase Realtime). Any change to the household's plants,
+// tasks, care log or notes — from another member's phone, Claude through the
+// MCP server, or the admin site — reloads the open screen within ~2 s. RLS
+// scopes what each user hears to their own households; changes in another of
+// the user's households are ignored. iOS drops the connection in the
+// background, so the visibilitychange handler catches up on return.
+const LIVE_REFRESH_DEBOUNCE_MS = 1500;
+const LIVE_REFRESH_RETRY_MS    = 2000;
+let liveChannel = null;
+let liveRefreshTimer = null;
+let liveRefreshRunning = false;
+// Back on screen after at least this long away: quietly reload once.
+const LIVE_CATCH_UP_AFTER_HIDDEN_MS = 10 * 1000;
+let hiddenSince = null;
+
+function startLiveUpdates() {
+  if (liveChannel) return;
+  const onChange = (payload) => { if (isLiveChangeRelevant(payload)) scheduleLiveRefresh(); };
+  liveChannel = supabaseClient.channel('household-live-updates');
+  for (const table of ['plants', 'tasks', 'care_log', 'notes']) {
+    liveChannel.on('postgres_changes', { event: '*', schema: 'public', table }, onChange);
+  }
+  liveChannel.subscribe();
+}
+
+function stopLiveUpdates() {
+  clearTimeout(liveRefreshTimer);
+  liveRefreshTimer = null;
+  if (!liveChannel) return;
+  supabaseClient.removeChannel(liveChannel);
+  liveChannel = null;
+}
+
+// True when the change belongs to the household on screen. A delete carries
+// only the row id, so it can't be placed: refresh to be safe.
+function isLiveChangeRelevant(payload) {
+  const row = payload.new && Object.keys(payload.new).length ? payload.new : payload.old ?? {};
+  if (payload.table === 'plants') {
+    if (row.household_id) return row.household_id === householdId;
+    return !row.id || plants.some(p => p.id === row.id);
+  }
+  if (!row.plant_id) return true;
+  return plants.some(p => p.id === row.plant_id);
+}
+
+// Debounced so a burst (mark done = task update + care_log insert) reloads once.
+function scheduleLiveRefresh(delay = LIVE_REFRESH_DEBOUNCE_MS) {
+  clearTimeout(liveRefreshTimer);
+  liveRefreshTimer = setTimeout(runLiveRefresh, delay);
+}
+
+async function runLiveRefresh() {
+  liveRefreshTimer = null;
+  // Nothing loaded yet, or saved data still on screen: the load in progress
+  // will bring the change.
+  if (lastSyncedAt === null || showingSavedData || !householdId) return;
+  // Never reload under the user's hands: wait while something is being saved,
+  // a sheet or the menu is open, or the app is in the background.
+  if (liveRefreshRunning || isSaving || pendingCompletions.size > 0 ||
+      document.visibilityState !== 'visible' ||
+      document.getElementById('sheet')?.classList.contains('active') ||
+      document.body.classList.contains('menu-open')) {
+    scheduleLiveRefresh(LIVE_REFRESH_RETRY_MS);
+    return;
+  }
+  liveRefreshRunning = true;
+  try {
+    if (await loadFromSupabase()) renderApp();
+  } finally {
+    liveRefreshRunning = false;
+  }
 }
 
 // Shared by loadActivityFeed() and the batched load in loadFromSupabase().
@@ -9224,12 +9299,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.addEventListener('visibilitychange', () => {
     // P2b: going to the background is the last reliable moment on iOS to save
     // the current state (including this session's own changes) for next launch.
-    if (document.visibilityState === 'hidden') { saveDataSnapshot(); return; }
+    if (document.visibilityState === 'hidden') { hiddenSince = Date.now(); saveDataSnapshot(); return; }
     if (document.visibilityState !== 'visible') return;
+    const wasHiddenFor = hiddenSince === null ? 0 : Date.now() - hiddenSince;
+    hiddenSince = null;
     // P2b: saved data still on screen after a failed refresh — try again.
     if (showingSavedData) { retrySavedDataRefresh(); return; }
     if (lastSyncedAt === null) return;
-    if (Date.now() - lastSyncedAt < FOREGROUND_RELOAD_THRESHOLD_MS) return;
+    if (Date.now() - lastSyncedAt < FOREGROUND_RELOAD_THRESHOLD_MS) {
+      // Live updates: iOS drops the Realtime connection in the background, so
+      // changes made meanwhile were missed. A short absence gets a quiet
+      // refresh (no indicator); the long-absence path below shows one.
+      if (wasHiddenFor >= LIVE_CATCH_UP_AFTER_HIDDEN_MS) scheduleLiveRefresh(0);
+      return;
+    }
     if (document.getElementById('sheet')?.classList.contains('active')) return;
     showReloadIndicator();
     // On failure loadFromSupabase has already rendered its own screen or toast;

@@ -674,6 +674,14 @@ const TRANSLATIONS = {
     'dialog.alertFrequencyInvalid':   "Please enter a valid frequency (minimum 1 day).",
     'dialog.alertWeekdayRequired':    "Please select at least one day of the week.",
     'dialog.alertMonthDayRequired':   "Please select a month and day.",
+    'plantDetail.summary.yearN.one':  "{n} year",
+    'plantDetail.summary.yearN.other':"{n} years",
+    'photos.count.one':               "{n} photo",
+    'photos.count.other':             "{n} photos",
+    'confirm.cancel':                 "Cancel",
+    'confirm.delete':                 "Delete",
+    'confirm.remove':                 "Remove",
+    'confirm.clear':                  "Clear",
 
     // ── Activity-feed verb map & sentence frames (Brief #44-verbmap) ─────────
     // careVerb.* is keyed by task type and resolved via careVerb() so #44f can
@@ -1216,6 +1224,14 @@ const TRANSLATIONS = {
     'dialog.alertFrequencyInvalid': "Ingresa una frecuencia válida (mínimo 1 día).",
     'dialog.alertWeekdayRequired': "Selecciona al menos un día de la semana.",
     'dialog.alertMonthDayRequired': "Selecciona un mes y un día.",
+    'plantDetail.summary.yearN.one': "{n} año",
+    'plantDetail.summary.yearN.other': "{n} años",
+    'photos.count.one': "{n} foto",
+    'photos.count.other': "{n} fotos",
+    'confirm.cancel': "Cancelar",
+    'confirm.delete': "Eliminar",
+    'confirm.remove': "Quitar",
+    'confirm.clear': "Borrar",
 
     // careVerb
     'careVerb.water': "regó",
@@ -1313,11 +1329,6 @@ const CARE_ICON = {
 
 const CUSTOM_ICONS = ['🌿', '💦', '🧴', '🌊', '✂️', '🔍', '🪴', '🐛', '🔄', '🌞', '🧪', '🌸', '🍃', '🌼', '🌡️', '🪥'];
 
-const USERS = {
-  Matu: { color: '#283593' },
-  Vale: { color: '#880e4f' },
-};
-
 // Snapshot the hash before createClient() processes and clears it.
 const initialHash = window.location.hash;
 
@@ -1343,35 +1354,6 @@ let pendingNotificationHouseholdId = null;
 // untested, and startup no longer needs a connection to a third site.
 const supabaseClient = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
 
-const DEFAULT_PLANTS = [
-  {
-    id: 'mandarin',
-    name: 'Mandarin Tree',
-    emoji: '🍊',
-    dateAcquired: '',
-    tasks: [
-      { id: 'normal-water', recurrenceType: 'interval', frequencyDays: 2,  weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-      { id: 'refill-pot',   recurrenceType: 'interval', frequencyDays: 7,  weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-      { id: 'fertilize',    recurrenceType: 'interval', frequencyDays: 14, weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-      { id: 'check',        recurrenceType: 'interval', frequencyDays: 3,  weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-    ],
-    careLog: [],
-  },
-  {
-    id: 'bougainvillea',
-    name: 'Bougainvillea',
-    emoji: '🌺',
-    dateAcquired: '',
-    tasks: [
-      { id: 'normal-water', recurrenceType: 'interval', frequencyDays: 3,  weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-      { id: 'refill-pot',   recurrenceType: 'interval', frequencyDays: 7,  weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-      { id: 'fertilize',    recurrenceType: 'interval', frequencyDays: 14, weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-      { id: 'check',        recurrenceType: 'interval', frequencyDays: 7,  weekdays: [], lastDone: null, nextDueOverride: null, paused: false, owner: 'Matu' },
-    ],
-    careLog: [],
-  },
-];
-
 // ============================================================
 // STATE
 // ============================================================
@@ -1389,7 +1371,7 @@ let notesShowAll = new Set(); // plantIds where "Show all" is expanded
 let editingNoteId = null;
 let activeUser = null;
 let activeTab = 'plants';
-let activeFilter = []; // array of household member display_names — empty means show all (no filter)
+let activeFilter = []; // array of household member ids (B7b) — empty means show all (no filter)
 let careLogFiltersOpen = false;
 let careLogMode = 'tasks'; // 'tasks' | 'all'
 let plantDetailTab = 'summary';
@@ -1495,6 +1477,9 @@ async function routeAfterAuth() {
 //   - it is only used if it's for the same signed-in user and under 12 h old;
 //   - it is deleted on sign-out and whenever the login/auth-error screen shows.
 const DATA_SNAPSHOT_KEY = 'data_snapshot_v1';
+// Bump whenever the saved shape changes, so an older copy is ignored (and then
+// overwritten) instead of drawn. 2: tasks/notes/care log/feed carry member ids.
+const DATA_SNAPSHOT_VERSION = 2;
 const DATA_SNAPSHOT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 let showingSavedData = false;   // saved data on screen, refresh not yet succeeded
 let savedDataOffline = false;   // …and the last refresh attempt failed
@@ -1516,7 +1501,7 @@ function saveDataSnapshot() {
   if (!currentUserId || !currentMemberId || !householdId) return;
   if (!membersCache.find(m => m.id === currentMemberId)?.display_name) return;
   const snap = {
-    v: 1, savedAt: Date.now(), userId: currentUserId,
+    v: DATA_SNAPSHOT_VERSION, savedAt: Date.now(), userId: currentUserId,
     householdId, householdName, userHouseholds, membersCache,
     currentMemberId, activeUser, plants, notes, activityFeed,
   };
@@ -1536,7 +1521,7 @@ function clearDataSnapshot() {
 function readDataSnapshot(userId) {
   try {
     const snap = JSON.parse(localStorage.getItem(DATA_SNAPSHOT_KEY) ?? 'null');
-    if (!snap || snap.v !== 1 || snap.userId !== userId) return null;
+    if (!snap || snap.v !== DATA_SNAPSHOT_VERSION || snap.userId !== userId) return null;
     if (!(Date.now() - snap.savedAt < DATA_SNAPSHOT_MAX_AGE_MS)) return null;
     if (!Array.isArray(snap.plants) || !snap.householdId || !snap.currentMemberId) return null;
     return snap;
@@ -1566,7 +1551,7 @@ async function showSavedDataIfAny(fromNotification) {
   plants          = snap.plants;
   notes           = snap.notes ?? [];
   activityFeed    = snap.activityFeed ?? [];
-  activeFilter    = activeFilter.filter(name => membersCache.some(m => m.display_name === name));
+  activeFilter    = activeFilter.filter(id => membersCache.some(m => m.id === id));
   if (!membersCache.find(m => m.id === currentMemberId)?.display_name) {
     teardownSavedState();
     return false;
@@ -1995,26 +1980,6 @@ async function handleNameCapture() {
 // DATA PERSISTENCE
 // ============================================================
 
-function loadData() {
-  try {
-    const raw = localStorage.getItem('plant-care-v1');
-    if (raw) {
-      plants = JSON.parse(raw);
-    } else {
-      plants = JSON.parse(JSON.stringify(DEFAULT_PLANTS));
-      saveData();
-    }
-  } catch (_) {
-    plants = JSON.parse(JSON.stringify(DEFAULT_PLANTS));
-  }
-}
-
-function saveData() {
-  try {
-    localStorage.setItem('plant-care-v1', JSON.stringify(plants));
-  } catch (_) {}
-}
-
 // #477: the no-household branches below can't stamp a household (there isn't
 // one), but they must not leave the previous household's super properties
 // active — those persist in localStorage across reloads.
@@ -2148,7 +2113,7 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
       .select(`*,
         tasks(*),
         care_log(id, plant_id, task_id, task_name, task_type, household_member_id, date, created_at),
-        notes(id, plant_id, task_id, household_member_id, note, photo_url, created_at, deleted_at)`)
+        notes(id, plant_id, task_id, household_member_id, note, photo_url, is_default_photo, created_at, deleted_at)`)
       .eq('household_id', hid)
       .is('deleted_at', null)
       .is('tasks.deleted_at', null)
@@ -2212,7 +2177,7 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
   // The member filter stores display names. Drop any that no longer match a
   // member (after a household switch or a rename); otherwise a stale name hides
   // every task while no pill shows as selected, and toggling can't clear it.
-  activeFilter = activeFilter.filter(name => membersCache.some(m => m.display_name === name));
+  activeFilter = activeFilter.filter(id => membersCache.some(m => m.id === id));
 
   currentMemberId = meInCache.id;
   activeUser = meInCache.display_name ?? '';
@@ -2294,6 +2259,7 @@ function careLogEntryFromRow(r, ownerMap) {
     date:      r.date,
     createdAt: r.created_at,
     author:    ownerMap[r.household_member_id] ?? t('home.unknownAuthor'),
+    memberId:  r.household_member_id ?? null, // B7b: who did it, by id
     taskId:    r.task_id,
     taskName:  r.task_name,
     taskType:  r.task_type,
@@ -2329,6 +2295,7 @@ function buildPlantData(plantRows, ownerMap) {
     createdAt: r.created_at,
     taskId:    r.task_id ?? null,
     photoUrl:  r.photo_url ?? null,
+    isDefaultPhoto: r.is_default_photo === true,
   }));
 
   const loadedPlants = plantRows.map((plantRow) => {
@@ -2347,6 +2314,8 @@ function buildPlantData(plantRows, ownerMap) {
       preCompletionNextDueOverride: t.pre_completion_next_due_override ?? null,
       preCompletionRecurrence:      t.pre_completion_recurrence        ?? null,
       paused:          t.paused            ?? false,
+      // B7b: ownerId identifies the owner; `owner` (display name) is for showing only.
+      ownerId:         t.owner_id ?? null,
       owner:           ownerMap[t.owner_id] ?? '',
       instructions:    t.instructions      ?? '',
       // #456-2: the viewer's attribution footer resolves updated_by through
@@ -2471,6 +2440,7 @@ function buildActivityFeed(careRows, noteRows, plantMap, ownerMap) {
     taskName:  r.task_name,
     taskType:  r.task_type,
     member:    ownerMap[r.household_member_id] ?? '',
+    memberId:  r.household_member_id ?? null,
   }));
 
   const noteItems = (noteRows ?? []).map(r => ({
@@ -2481,6 +2451,7 @@ function buildActivityFeed(careRows, noteRows, plantMap, ownerMap) {
     plantName: plantMap[r.plant_id]?.name ?? '',
     note:      r.note,
     member:    ownerMap[r.household_member_id] ?? '',
+    memberId:  r.household_member_id ?? null,
     photoUrl:  r.photo_url ?? null,
   }));
 
@@ -2884,7 +2855,7 @@ async function saveTaskCompletion(plant, task, completion) {
     id: uid(), // replaced with the real care_log row id once the insert lands
     date: todayStr(),
     createdAt: new Date().toISOString(),
-    author: activeUser,
+    author: activeUser, memberId: currentMemberId,
     taskId: task.id,
     taskName: taskCfg.name,
     taskType: taskCfg.type,
@@ -3077,29 +3048,6 @@ async function undoMarkTaskDone(plantId, taskId) {
   ]);
 }
 
-async function reassignTask(plantId, taskId) {
-  const task = getTask(plantId, taskId);
-  if (!task) return;
-  task.owner = task.owner === 'Matu' ? 'Vale' : 'Matu';
-
-  const member = membersCache.find(m => m.display_name === task.owner);
-  await supabaseClient
-    .from('tasks')
-    .update({ owner_id: member?.id ?? null })
-    .eq('id', taskId)
-    .then(({ error }) => {
-      if (error) { console.error('reassignTask error:', error); return; }
-      if (member?.id) {
-        notifyPush({
-          event_type:          'task_reassigned',
-          plant_name:          getPlant(plantId)?.name,
-          task_name:           task.name,
-          recipient_member_id: member.id,
-        });
-      }
-    });
-}
-
 async function skipTask(plantId, taskId) {
   if (isSaving) return;
   isSaving = true;
@@ -3120,7 +3068,7 @@ async function skipTask(plantId, taskId) {
         id: uid(),
         date: today,
         createdAt: new Date().toISOString(),
-        author: activeUser,
+        author: activeUser, memberId: currentMemberId,
         taskId: task.id,
         taskName: cfg.name,
         taskType: 'skipped',
@@ -3165,7 +3113,7 @@ async function skipTask(plantId, taskId) {
         id: uid(),
         date: today,
         createdAt: new Date().toISOString(),
-        author: activeUser,
+        author: activeUser, memberId: currentMemberId,
         taskId: task.id,
         taskName: cfg.name,
         taskType: 'skipped',
@@ -3219,7 +3167,7 @@ async function skipTask(plantId, taskId) {
       id: uid(),
       date: today,
       createdAt: new Date().toISOString(),
-      author: activeUser,
+      author: activeUser, memberId: currentMemberId,
       taskId: task.id,
       taskName: cfg.name,
       taskType: 'skipped',
@@ -3263,7 +3211,11 @@ async function skipTask(plantId, taskId) {
 async function updateTask(plantId, taskId, updates) {
   const task = getTask(plantId, taskId);
   if (!task) return false;
-  const prevOwner = task.owner; // capture before mutation to detect a real reassignment
+  const prevOwnerId = task.ownerId ?? null; // capture before mutation to detect a real reassignment
+  // B7b: the owner is set by member id; keep the display name in step with it.
+  if ('ownerId' in updates) {
+    updates = { ...updates, owner: membersCache.find(m => m.id === updates.ownerId)?.display_name ?? '' };
+  }
   const prevValues = {};
   for (const k of Object.keys(updates)) prevValues[k] = task[k];
   Object.assign(task, updates);
@@ -3285,10 +3237,11 @@ async function updateTask(plantId, taskId, updates) {
   // Fire a reassignment push only when the owner actually changed — the sheet
   // save always includes `owner`, so an unchanged owner must not notify.
   let reassignMember = null;
-  if ('owner' in updates) {
-    const member = membersCache.find(m => m.display_name === updates.owner);
+  if ('ownerId' in updates) {
+    const member = membersCache.find(m => m.id === updates.ownerId) ?? null;
     dbUpdates.owner_id = member?.id ?? null;
-    if (updates.owner !== prevOwner && member?.id) reassignMember = member;
+    // B18: assigning a task to yourself no longer pushes a notification to you.
+    if ((updates.ownerId ?? null) !== prevOwnerId && member?.id && member.id !== currentMemberId) reassignMember = member;
   }
 
   const recurrenceFields = ['recurrenceType', 'frequencyDays', 'recurrenceUnit', 'weekdays', 'recurrenceMonth', 'recurrenceDay'];
@@ -3410,7 +3363,7 @@ async function addNote(plantId, noteText, taskId, photoUrl = null, isDefaultPhot
   if (isSaving) return null;
   isSaving = true;
   try {
-    const member = membersCache.find(m => m.display_name === activeUser);
+    const member = membersCache.find(m => m.id === currentMemberId);
     const insertData = { plant_id: plantId, household_member_id: member?.id ?? null, note: noteText, task_id: taskId ?? null, is_default_photo: !!isDefaultPhoto };
     if (photoUrl) {
       insertData.photo_url = photoUrl;
@@ -3440,6 +3393,7 @@ async function addNote(plantId, noteText, taskId, photoUrl = null, isDefaultPhot
       createdAt: inserted.created_at,
       taskId:    inserted.task_id ?? null,
       photoUrl:  inserted.photo_url ?? null,
+      isDefaultPhoto: !!isDefaultPhoto,
     };
     notes.unshift(newNote);
     await loadActivityFeed();
@@ -3712,7 +3666,7 @@ async function runSaveNoteFlowInner(plantId) {
   // #491: the caption is always optional — a chosen photo, real or the default
   // stand-in, is enough on its own. Only a wholly empty sheet is rejected.
   if (!text && !state.sheetData?.pendingPhoto && !state.sheetData?.usingDefaultPhoto) {
-    alert(t('dialog.alertNoteOrPhoto'));
+    showFieldError(document.getElementById('sheet-note-text'), t('dialog.alertNoteOrPhoto'));
     return;
   }
   state.sheetData.pendingText = text;
@@ -3853,11 +3807,64 @@ function showToast(message, opts = {}) {
   }, opts.duration ?? 2500);
 }
 
-function showDoneToast(plantId, taskId, taskName) {
-  showToast(
-    `&#10003; ${t('menu.toast.markedDone', { task: escapeHtml(taskName) })} &middot; <span class="toast-link">${t('menu.toast.addNotePrompt')}</span>`,
-    { interactive: true, duration: 4000, data: { action: 'toast-add-note', plant: plantId, task: taskId } }
-  );
+// In-app confirmation (replaces the browser's confirm(), which on an installed
+// iPhone app shows a grey box titled with the site's address). Resolves true if
+// the person confirms; Cancel, a tap outside or Esc resolve false.
+function confirmDialog(message, { confirmLabel = t('confirm.delete'), danger = true } = {}) {
+  document.getElementById('confirm-dialog')?.remove();
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.id = 'confirm-dialog';
+    wrap.setAttribute('role', 'alertdialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;';
+    const confirmBg = danger ? '#c0392b' : 'var(--primary, #2e7d51)';
+    wrap.innerHTML = `
+      <div style="background:#fff;border-radius:16px;max-width:340px;width:100%;padding:22px 20px 16px;box-shadow:0 10px 30px rgba(0,0,0,0.25);">
+        <div style="font-size:15px;line-height:1.45;color:#1a1a1a;margin-bottom:18px;">${escapeHtml(message)}</div>
+        <div style="display:flex;gap:10px;">
+          <button type="button" class="btn btn-ghost" data-confirm="no" style="flex:1;">${t('confirm.cancel')}</button>
+          <button type="button" class="btn" data-confirm="yes" style="flex:1;background:${confirmBg};color:#fff;border:none;">${escapeHtml(confirmLabel)}</button>
+        </div>
+      </div>`;
+    const done = (value) => {
+      document.removeEventListener('keydown', onKey, true);
+      wrap.remove();
+      resolve(value);
+    };
+    // Capture phase, so Esc closes only this dialog and not the sheet under it.
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); done(false); }
+    };
+    wrap.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const btn = e.target.closest('[data-confirm]');
+      if (btn) done(btn.dataset.confirm === 'yes');
+      else if (e.target === wrap) done(false);
+    });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(wrap);
+    wrap.querySelector('[data-confirm="yes"]').focus();
+  });
+}
+
+// In-form message for a missing/invalid field (replaces alert()). Shown right
+// under the field and cleared as soon as the field is changed.
+function showFieldError(fieldEl, message) {
+  if (!fieldEl) { showToast(escapeHtml(message)); return; }
+  const anchor = fieldEl.closest('.form-group') ?? fieldEl;
+  anchor.querySelector?.(':scope > .field-error')?.remove();
+  const msg = document.createElement('div');
+  msg.className = 'field-error';
+  msg.setAttribute('role', 'alert');
+  msg.style.cssText = 'color:#c0392b;font-size:13px;margin-top:6px;';
+  msg.textContent = message;
+  anchor.appendChild(msg);
+  const clear = () => { msg.remove(); anchor.removeEventListener('input', clear, true); anchor.removeEventListener('click', clear, true); };
+  anchor.addEventListener('input', clear, true);
+  anchor.addEventListener('click', clear, true);
+  anchor.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  if (fieldEl.matches?.('input, textarea, select')) fieldEl.focus();
 }
 
 function showUndoDoneToast(plantId, taskId, taskName, plantName) {
@@ -4088,7 +4095,7 @@ const EYE_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" str
 const EYE_OFF_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
 
 function renderHeaderRight() {
-  const activeMember = membersCache.find(m => m.display_name === activeUser);
+  const activeMember = membersCache.find(m => m.id === currentMemberId);
   const userColor    = activeMember?.color ?? '#2e7d51';
   const initial      = avatarInitial(activeUser);
   return `
@@ -4103,7 +4110,7 @@ function renderHomeDueToday() {
   for (const plant of plants) {
     for (const task of plant.tasks) {
       if (task.paused) continue;
-      if (!matchesFilter(task.owner)) continue;
+      if (!matchesFilter(task.ownerId)) continue;
       const days = daysUntilDue(task);
       if (days === 0) {
         allItems.push({ plant, task, days, overdue: false });
@@ -4156,7 +4163,7 @@ function renderHomeDueToday() {
 
   for (const { plant, task, days, overdue } of allItems) {
     const cfg = getTaskConfig(task);
-    const ownerMember = membersCache.find(m => m.display_name === task.owner);
+    const ownerMember = membersCache.find(m => m.id === task.ownerId);
     const ownerColor = ownerMember?.color ?? '#888';
     const ownerInitial = avatarInitial(task.owner);
     const daysLate = Math.abs(days);
@@ -4198,7 +4205,7 @@ function renderCaringDoneToday() {
   for (const plant of plants) {
     for (const task of plant.tasks) {
       if (task.paused) continue;
-      if (!matchesFilter(task.owner)) continue;
+      if (!matchesFilter(task.ownerId)) continue;
       if (task.lastDone === today) doneItems.push({ plant, task });
     }
   }
@@ -4224,7 +4231,8 @@ function renderCaringDoneToday() {
     // if no matching completion is found.
     const doneEntry    = plant.careLog.find(e => e.taskId === task.id && e.date === today);
     const actorName    = doneEntry?.author ?? task.owner;
-    const ownerMember  = membersCache.find(m => m.display_name === actorName);
+    const actorId      = doneEntry ? doneEntry.memberId : task.ownerId;
+    const ownerMember  = membersCache.find(m => m.id === actorId);
     const ownerColor   = ownerMember?.color ?? '#888';
     const ownerInitial = avatarInitial(actorName);
     html += `<div class="activity-row home-due-today-row attention-row" data-action="caring-open-edit-task" data-plant="${plant.id}" data-task="${task.id}" style="background:#fff;border-color:#e8ece6;">
@@ -4843,7 +4851,7 @@ function renderSchedule() {
       for (const task of plant.tasks) {
         if (task.paused) continue;
         if (task.lastDone === todayStr() && computeNextDue(task) === todayStr()) continue;
-        if (!matchesFilter(task.owner)) continue;
+        if (!matchesFilter(task.ownerId)) continue;
         if (taskOccursOnDate(task, dateStr)) dayTasks.push({ plant, task });
       }
     }
@@ -4874,7 +4882,7 @@ function renderSchedule() {
     } else {
       for (const { plant, task } of dayTasks) {
         const cfg = getTaskConfig(task);
-        const ownerMember = membersCache.find(m => m.display_name === task.owner);
+        const ownerMember = membersCache.find(m => m.id === task.ownerId);
         const ownerColor  = ownerMember?.color ?? '#888';
         const ownerInitial = avatarInitial(task.owner);
         html += `<div class="upcoming-row" data-action="caring-open-edit-task" data-plant="${plant.id}" data-task="${task.id}">
@@ -4911,7 +4919,7 @@ function renderPlantDetail(plantId) {
   const plant = getPlant(plantId);
   if (!plant) { navigateTo('home'); return; }
 
-  const activeMember = membersCache.find(m => m.display_name === activeUser);
+  const activeMember = membersCache.find(m => m.id === currentMemberId);
   const userColor    = activeMember?.color ?? '#2e7d51';
   const initial      = avatarInitial(activeUser);
 
@@ -5052,11 +5060,11 @@ function renderManageHouseholds() {
 }
 
 function buildHouseholdActivityContent() {
-  const activeMember = membersCache.find(m => m.display_name === activeUser);
+  const activeMember = membersCache.find(m => m.id === currentMemberId);
   const userColor    = activeMember?.color ?? '#2e7d51';
   const initial      = avatarInitial(activeUser);
 
-  const filtered = activityFeed.filter(item => matchesFilter(item.member));
+  const filtered = activityFeed.filter(item => matchesFilter(item.memberId));
 
   let bodyHtml;
   if (filtered.length === 0) {
@@ -5096,7 +5104,7 @@ function buildHouseholdActivityContent() {
         ? plantIconImgHtml(plantPhotoUrl, 32, '8px')
         : `<span style="width:32px;height:32px;border-radius:8px;background:#e8f0e4;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:18px;line-height:1;">${escapeHtml(plantEmoji)}</span>`;
 
-      const member       = membersCache.find(m => m.display_name === item.member);
+      const member       = membersCache.find(m => m.id === item.memberId);
       const ownerColor   = member?.color ?? '#888';
       const ownerInitial = avatarInitial(item.member);
 
@@ -5191,6 +5199,9 @@ async function handleManageHouseholdsSaveName() {
   }
 
   householdName = newName;
+  // B18: the household switcher reads userHouseholds; it kept the old name
+  // until the next reload.
+  userHouseholds = userHouseholds.map(h => h.id === householdId ? { ...h, name: newName } : h);
   manageHouseholdsEditingName = false;
   renderManageHouseholds();
 
@@ -5200,16 +5211,17 @@ async function handleManageHouseholdsSaveName() {
   showToast(t('menu.toast.householdNameUpdated'));
 }
 
-// Predicate: does a given author/owner display_name satisfy the current global filter?
-// Empty activeFilter = no filter applied (show all).
-function matchesFilter(author) {
-  return activeFilter.length === 0 || activeFilter.includes(author);
+// Predicate: does a given author/owner member id satisfy the current global filter?
+// Empty activeFilter = no filter applied (show all). B7b: ids, not display names,
+// so two members with the same name (or a rename) can't be confused.
+function matchesFilter(memberId) {
+  return activeFilter.length === 0 || activeFilter.includes(memberId);
 }
 
 function renderUserFilterPills() {
   let html = `<div class="user-filter-row">`;
   for (const m of membersCache) {
-    const active = activeFilter.includes(m.display_name);
+    const active = activeFilter.includes(m.id); // B7b: the filter holds member ids
     const color = m.color ?? '#666';
     const borderColor = hexToRgba(color, 0.5);
     const pillStyle = active
@@ -5220,7 +5232,7 @@ function renderUserFilterPills() {
       : `background:${color};`;
     const checkStyle = active ? `color:#fff;` : `color:#aaa;`;
     const checkChar = active ? '✓' : '✕';
-    html += `<div class="user-pill" data-action="user-filter-toggle" data-user="${escapeHtml(m.display_name)}" style="${pillStyle}">
+    html += `<div class="user-pill" data-action="user-filter-toggle" data-user="${escapeHtml(m.id)}" style="${pillStyle}">
       <div class="user-pill-dot" style="${dotStyle}"></div>
       ${escapeHtml(m.display_name)}
       <span class="user-pill-check" style="${checkStyle}">${checkChar}</span>
@@ -5255,7 +5267,7 @@ function renderSummaryTab(plant) {
   if (dateAcquired) {
     const totalDays   = daysBetween(dateAcquired, today);
     const yearN       = Math.floor(totalDays / 365) + 1;
-    const yearLabel   = yearN === 1 ? '1 year' : `${yearN} years`;
+    const yearLabel   = tn('plantDetail.summary.yearN', yearN, { n: yearN }); // O7: was English-only
     const progressPct = ((totalDays % 365) / 365) * 100;
     html += `
   <div class="hero-card">
@@ -5302,7 +5314,7 @@ function renderSummaryTab(plant) {
   // ── Zone 2: Needs attention today ─────────────────────────
   const attentionTasks = plant.tasks.filter(t => {
     if (t.paused) return false;
-    if (!matchesFilter(t.owner)) return false;
+    if (!matchesFilter(t.ownerId)) return false;
     const d = daysUntilDue(t);
     return d === 0 || (d < 0 && d !== -Infinity);
   });
@@ -5339,7 +5351,7 @@ function renderSummaryTab(plant) {
     } else {
       for (const task of attentionTasks) {
         const cfg         = getTaskConfig(task);
-        const ownerMember = membersCache.find(m => m.display_name === task.owner);
+        const ownerMember = membersCache.find(m => m.id === task.ownerId);
         const ownerColor  = ownerMember?.color ?? '#888';
         const ownerInit   = avatarInitial(task.owner);
         const d           = daysUntilDue(task);
@@ -5373,7 +5385,7 @@ function renderSummaryTab(plant) {
   for (const task of plant.tasks) {
     if (task.paused) continue;
     if (task.lastDone === todayStr() && computeNextDue(task) === todayStr()) continue;
-    if (!matchesFilter(task.owner)) continue;
+    if (!matchesFilter(task.ownerId)) continue;
     const rt    = task.recurrenceType ?? 'interval';
     const first = computeNextDue(task);
     if (!first) continue;
@@ -5425,7 +5437,7 @@ function renderSummaryTab(plant) {
   } else {
     for (const { date, task } of upcoming3) {
       const cfg         = getTaskConfig(task);
-      const ownerMember = membersCache.find(m => m.display_name === task.owner);
+      const ownerMember = membersCache.find(m => m.id === task.ownerId);
       const ownerColor  = ownerMember?.color ?? '#888';
       const ownerInit   = avatarInitial(task.owner);
       const dObj        = new Date(date + 'T12:00:00');
@@ -5466,8 +5478,8 @@ function renderSummaryTab(plant) {
 
   const plantNotes = notes.filter(n => n.plantId === plant.id);
   const activityItems = [
-    ...plant.careLog.filter(e => matchesFilter(e.author)).map(e => ({ type: 'care', sortKey: e.date ?? '',                     data: e, raw: e.createdAt ?? '' })),
-    ...plantNotes.filter(n => matchesFilter(n.author)).map(n   => ({ type: 'note', sortKey: (n.createdAt ?? '').split('T')[0],  data: n, raw: n.createdAt ?? '' })),
+    ...plant.careLog.filter(e => matchesFilter(e.memberId)).map(e => ({ type: 'care', sortKey: e.date ?? '',                     data: e, raw: e.createdAt ?? '' })),
+    ...plantNotes.filter(n => matchesFilter(n.memberId)).map(n   => ({ type: 'note', sortKey: (n.createdAt ?? '').split('T')[0],  data: n, raw: n.createdAt ?? '' })),
   ].sort((a, b) => {
     const cmp = (b.sortKey || '').localeCompare(a.sortKey || '');
     if (cmp !== 0) return cmp;
@@ -5520,7 +5532,7 @@ function renderSummaryTab(plant) {
         const relTime = relativeDaysLabel(item.sortKey);
         const absDate = item.sortKey ? formatDate(item.sortKey) : '';
         const primary = t('activityFeed.noteAdded', { actor: n.author ?? t('home.authorFallback') });
-        const activeMemberId = membersCache.find(m => m.display_name === activeUser)?.id;
+        const activeMemberId = currentMemberId;
         const isOwn = n.memberId && n.memberId === activeMemberId;
         const rowAction = isOwn
           ? `data-action="edit-note" data-note="${escapeHtml(n.id)}" data-plant="${escapeHtml(plant.id)}"`
@@ -5566,7 +5578,7 @@ function renderTasksTab(plant) {
 </div>`;
   }
   let html = '';
-  const filtered = plant.tasks.filter(t => matchesFilter(t.owner));
+  const filtered = plant.tasks.filter(t => matchesFilter(t.ownerId));
   if (filtered.length === 0) {
     html += `<div class="detail-empty">${t('plantDetail.tasks.noneForFilter')}</div>`;
     return html;
@@ -5618,14 +5630,14 @@ function renderNotesTab(plant) {
   }
 
   let html = '';
-  const filteredNotes = plantNotes.filter(n => matchesFilter(n.author));
+  const filteredNotes = plantNotes.filter(n => matchesFilter(n.memberId));
 
   if (filteredNotes.length === 0) {
     html += `<div class="detail-empty">${t('plantDetail.notes.noneForFilter')}</div>`;
     return html;
   }
 
-  const activeMemberId = membersCache.find(m => m.display_name === activeUser)?.id;
+  const activeMemberId = currentMemberId;
   html += `<div class="notes-tab-container" style="padding:0 16px 16px;">`;
   let lastMon = null;
 
@@ -5651,7 +5663,7 @@ function renderNotesTab(plant) {
     }
 
     // Owner circle
-    const member  = membersCache.find(m2 => m2.display_name === note.author);
+    const member  = membersCache.find(m2 => m2.id === note.memberId);
     const color   = member?.color ?? '#888';
     const initial = avatarInitial(note.author);
 
@@ -5693,7 +5705,7 @@ function renderCareLogTab(plant) {
   const plantNotes = notes.filter(n => n.plantId === plant.id);
 
   const careItems = plant.careLog
-    .filter(e => matchesFilter(e.author))
+    .filter(e => matchesFilter(e.memberId))
     .map(e => ({
       kind:   'care',
       sortKey: e.date ?? '',
@@ -5702,7 +5714,7 @@ function renderCareLogTab(plant) {
     }));
 
   const noteItems = plantNotes
-    .filter(n => matchesFilter(n.author))
+    .filter(n => matchesFilter(n.memberId))
     .map(n => {
     const isoDate = n.createdAt ? n.createdAt.split('T')[0] : null;
     return {
@@ -5763,7 +5775,7 @@ function renderCareLogNewRow(entry, plant) {
     ? (CARE_ICON.skipped ?? '⏭')
     : (cfg?.icon ?? (entry.taskType ? (CARE_ICON[entry.taskType] ?? '✅') : '✅'));
   const taskType    = isSkipped ? 'skipped' : (cfg?.type ?? entry.taskType);
-  const member      = membersCache.find(m => m.display_name === entry.author);
+  const member      = membersCache.find(m => m.id === entry.memberId);
   const color       = member?.color ?? '#888';
   const initial     = avatarInitial(entry.author);
 
@@ -5799,7 +5811,7 @@ function renderCareLogNewRow(entry, plant) {
 }
 
 function renderCareLogNoteRow(note) {
-  const member  = membersCache.find(m => m.display_name === note.author);
+  const member  = membersCache.find(m => m.id === note.memberId);
   const color   = member?.color ?? '#888';
   const initial = avatarInitial(note.author);
 
@@ -5839,108 +5851,15 @@ function renderCareLogNoteRow(note) {
 </div>`;
 }
 
-function renderCareLogUpcomingRow(task) {
-  const cfg        = getTaskConfig(task);
-  const { label: dueLabel, cls: dueCls } = dueLabelAndClass(task);
-  const ownerColor = membersCache.find(m => m.display_name === task.owner)?.color
-    ?? USERS[task.owner]?.color ?? '#666';
-
-  return `
-  <div class="carelog-upcoming-row">
-    <span class="carelog-row-icon">${cfg.icon}</span>
-    <div class="carelog-upcoming-meta">
-      <span class="carelog-row-name">${escapeHtml(cfg.name)}</span>
-      <span class="carelog-row-sub">${escapeHtml(recurrenceLabel(task))}</span>
-    </div>
-    <span class="owner-dot" style="background:${escapeHtml(ownerColor)}"></span>
-    <span class="task-status-badge ${dueCls}">${escapeHtml(dueLabel)}</span>
-  </div>`;
-}
-
-function renderCareLogPastRow(entry, linkedNote, plant) {
-  const matchedTask = plant?.tasks?.find(t => t.id === entry.taskId);
-  const cfg         = matchedTask ? getTaskConfig(matchedTask) : null;
-  const taskIcon    = cfg?.icon ?? getTaskConfig({ type: entry.taskType, name: entry.taskName })?.icon ?? '✅';
-  const member      = membersCache.find(m => m.display_name === entry.author);
-  const color       = member?.color ?? '#888';
-  const diff       = daysBetween(entry.date, todayStr());
-  const when       = diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : `${diff} days ago`;
-  const noteLine   = linkedNote
-    ? `<div class="carelog-past-note">${escapeHtml(linkedNote.note)}</div>`
-    : '';
-
-  return `
-  <div class="carelog-past-row">
-    <span class="carelog-row-icon">✅</span>
-    <div class="carelog-past-meta">
-      <div class="carelog-past-main">
-        <span style="background:${color}20;color:${color};font-weight:500;border-radius:20px;padding:2px 9px;font-size:13px;display:inline-block;">${escapeHtml(entry.author)}</span> ${taskIcon} ${escapeHtml(entry.taskName)}
-      </div>
-      ${noteLine}
-    </div>
-    <div class="carelog-past-date">${when}</div>
-  </div>`;
-}
-
-function renderExpandedTaskRow(plantId, task) {
-  const cfg        = getTaskConfig(task);
-  const ownerColor = membersCache.find(m => m.display_name === task.owner)?.color
-    ?? USERS[task.owner]?.color ?? '#666';
-  const { label: dueLabel, cls: dueCls } = dueLabelAndClass(task);
-  const otherOwner = task.owner === 'Matu' ? 'Vale' : 'Matu';
-  const doneToday  = task.lastDone === todayStr();
-
-  return `
-  <div class="expanded-task-row" data-action="edit-task" data-plant="${plantId}" data-task="${task.id}">
-    <div class="expanded-task-top">
-      <span class="task-icon">${cfg.icon}</span>
-      <div class="expanded-task-meta">
-        <span class="task-name">${escapeHtml(cfg.name)}</span>
-        <span class="task-meta-line">${escapeHtml(recurrenceLabel(task))} &middot; ${lastDoneLabel(task)}</span>
-      </div>
-      <span class="owner-dot" style="background:${escapeHtml(ownerColor)}" title="${escapeHtml(task.owner)}"></span>
-      <span class="task-status-badge ${dueCls}">${escapeHtml(dueLabel)}</span>
-    </div>
-    <div class="task-actions">
-      ${doneToday
-        ? `<button class="btn btn-warning" data-action="undo-mark-done" data-plant="${plantId}" data-task="${task.id}">&#8630; ${t('menu.toast.undo')}</button>`
-        : `<button class="btn btn-primary" data-action="mark-done" data-plant="${plantId}" data-task="${task.id}">&#10003; ${t('taskCard.done')}</button>
-           <button class="btn btn-secondary" data-action="mark-done-with-note" data-plant="${plantId}" data-task="${task.id}">&#10003; ${t('taskCard.plusNote')}</button>`
-      }
-      <button class="btn btn-secondary" data-action="reassign-task" data-plant="${plantId}" data-task="${task.id}">&#8644; ${escapeHtml(otherOwner)}</button>
-      <button class="btn btn-ghost" data-action="edit-task" data-plant="${plantId}" data-task="${task.id}">&#9999;&#xFE0E;</button>
-    </div>
-  </div>`;
-}
-
-function renderCompactTaskRow(plantId, task) {
-  const cfg        = getTaskConfig(task);
-  const ownerColor = membersCache.find(m => m.display_name === task.owner)?.color
-    ?? USERS[task.owner]?.color ?? '#666';
-  const { label: dueLabel, cls: dueCls } = dueLabelAndClass(task);
-
-  return `
-  <div class="compact-task-row" data-action="edit-task" data-plant="${plantId}" data-task="${task.id}">
-    <span class="task-icon">${cfg.icon}</span>
-    <div class="compact-task-meta">
-      <span class="task-name">${escapeHtml(cfg.name)}</span>
-      <span class="task-meta-line">${escapeHtml(recurrenceLabel(task))}</span>
-    </div>
-    <span class="owner-dot" style="background:${escapeHtml(ownerColor)}" title="${escapeHtml(task.owner)}"></span>
-    <span class="task-status-badge ${dueCls}">${escapeHtml(dueLabel)}</span>
-    <span class="task-edit-chevron">&#8250;</span>
-  </div>`;
-}
-
-function renderTaskCard(plantId, task, onboardingMode = false) {
+// Only used for the onboarding task card (Tasks tab, onboarding step 3). The
+// other branches (reassign between hard-coded "Matu"/"Vale", Done + Note) were
+// unreachable and are gone.
+function renderTaskCard(plantId, task, onboardingMode = true) {
   const cfg = getTaskConfig(task);
   const isPaused = task.paused ?? false;
-  const ownerCls = task.owner.toLowerCase();
-  const otherOwner = task.owner === 'Matu' ? 'Vale' : 'Matu';
+  const ownerCls = (task.owner ?? '').toLowerCase();
 
-  const cardStyle = onboardingMode
-    ? ' style="border: 1.5px solid #3a6b3a; background: #f4faf4;"'
-    : '';
+  const cardStyle = ' style="border: 1.5px solid #3a6b3a; background: #f4faf4;"';
 
   let html = `
   <div class="task-card${isPaused ? ' paused' : ''}"${cardStyle}>
@@ -5951,42 +5870,20 @@ function renderTaskCard(plantId, task, onboardingMode = false) {
           <span class="task-icon">${cfg.icon}</span>
           <span class="task-name">${cfg.name}</span>
           ${isPaused ? `<span class="task-paused-badge">${t('taskCard.paused')}</span>` : ''}
-          <span class="owner-badge ${ownerCls}">${task.owner}</span>
+          <span class="owner-badge ${escapeHtml(ownerCls)}">${escapeHtml(task.owner ?? '')}</span>
         </div>
         <div class="task-meta">${escapeHtml(recurrenceLabel(task))} &middot; ${lastDoneLabel(task)}</div>`;
 
   if (!isPaused) {
-    const _daysDebug = daysUntilDue(task);
-    console.log('[due-debug]', { id: task.id, lastDone: task.lastDone, today: todayStr(), daysUntilDue: _daysDebug, recurrenceType: task.recurrenceType });
     const { label: dueLabel, cls: dueCls } = dueLabelAndClass(task);
     const dueIcon = dueCls === 'due' ? '&#9888;&#65039;' : dueCls === 'soon' ? '&#128276;' : '&#10003;';
     html += `<div class="task-due-label ${dueCls}">${dueIcon} ${escapeHtml(dueLabel)}</div>`;
   }
 
-  if (onboardingMode) {
-    html += `
+  html += `
         <div class="task-actions">
           <button class="btn btn-primary" data-action="mark-done" data-plant="${plantId}" data-task="${task.id}">&#10003; ${t('taskCard.done')}</button>
         </div>`;
-  } else if (isPaused) {
-    html += `
-        <div class="task-actions">
-          <button class="btn btn-secondary" data-action="resume-task" data-plant="${plantId}" data-task="${task.id}">&#9654; ${t('taskCard.resume')}</button>
-          <button class="btn btn-ghost task-edit-icon-btn" data-action="edit-task" data-plant="${plantId}" data-task="${task.id}">&#9999;&#xFE0E;</button>
-        </div>`;
-  } else {
-    const doneToday = task.lastDone === todayStr();
-    html += `
-        <div class="task-actions">
-          ${doneToday
-            ? `<button class="btn btn-warning" data-action="undo-mark-done" data-plant="${plantId}" data-task="${task.id}">&#8630; ${t('menu.toast.undo')}</button>`
-            : `<button class="btn btn-primary" data-action="mark-done" data-plant="${plantId}" data-task="${task.id}">&#10003; ${t('taskCard.done')}</button>
-               <button class="btn btn-secondary" data-action="mark-done-with-note" data-plant="${plantId}" data-task="${task.id}">&#10003; ${t('taskCard.plusNote')}</button>`
-          }
-          <button class="btn btn-secondary" data-action="reassign-task" data-plant="${plantId}" data-task="${task.id}">&#8644; ${escapeHtml(otherOwner)}</button>
-          <button class="btn btn-ghost task-edit-icon-btn" data-action="edit-task" data-plant="${plantId}" data-task="${task.id}">&#9999;&#xFE0E;</button>
-        </div>`;
-  }
 
   html += `
       </div>
@@ -6033,7 +5930,7 @@ function renderTaskRow(plantId, task) {
   }
 
   // Owner circle
-  const ownerMember = membersCache.find(m => m.display_name === task.owner);
+  const ownerMember = membersCache.find(m => m.id === task.ownerId);
   const ownerColor  = ownerMember?.color ?? '#888';
   const ownerInit   = avatarInitial(task.owner);
 
@@ -6055,50 +5952,6 @@ function renderTaskRow(plantId, task) {
   ${instructionsIndicatorHtml(plantId, task)}
   ${rightHtml}
 </div>`;
-}
-
-function renderNoteCard(note) {
-  const activeMemberId = membersCache.find(m => m.display_name === activeUser)?.id;
-  const isOwn = note.memberId && note.memberId === activeMemberId;
-  const noteMember = membersCache.find(m => m.display_name === note.author);
-  const noteColor = noteMember?.color ?? '#888';
-  const isEditing = editingNoteId === note.id;
-
-  const actions = isOwn
-    ? `<div class="health-note-btns">
-         <button class="note-action-btn" data-action="edit-note" data-note="${note.id}" title="${t('notes.editTooltip')}">&#9999;&#xFE0E;</button>
-         <button class="note-action-btn note-action-btn--delete" data-action="delete-note" data-plant="${note.plantId}" data-note="${note.id}" title="${t('photos.delete')}">&#128465;&#xFE0E;</button>
-       </div>`
-    : '';
-
-  const taskMeta = (() => {
-    if (!note.taskId) return '';
-    const plant = getPlant(note.plantId);
-    const task = plant?.tasks.find(t => t.id === note.taskId);
-    if (!task) return '';
-    const cfg = getTaskConfig(task);
-    return ` &middot; ${cfg.icon} ${t('notes.noteTaskMeta', { task: escapeHtml(cfg.name) })}`;
-  })();
-
-  const body = isEditing
-    ? `<textarea class="form-textarea note-edit-textarea" data-note="${note.id}" style="min-height:80px">${escapeHtml(note.note)}</textarea>
-       <div class="note-edit-actions">
-         <button class="btn btn-ghost btn-sm" data-action="cancel-note-edit" data-note="${note.id}">${t('taskSheet.cancel')}</button>
-         <button class="btn btn-primary btn-sm" data-action="save-note-edit" data-note="${note.id}">${t('auth.reset.save')}</button>
-       </div>`
-    : `<div class="health-note-text">${escapeHtml(note.note)}</div>`;
-
-  return `
-  <div class="health-note-card">
-    <div class="health-note-header">
-      <span class="health-note-meta">
-        <span style="background:${noteColor}20;color:${noteColor};font-weight:500;border-radius:20px;padding:2px 9px;font-size:13px;display:inline-block;">${escapeHtml(note.author)}</span>
-        &middot; ${formatNoteDate(note.createdAt)}${taskMeta}
-      </span>
-      ${actions}
-    </div>
-    ${body}
-  </div>`;
 }
 
 function renderCareLogEntry(entry) {
@@ -6207,7 +6060,7 @@ let pendingForeignComplete = null;
 // tasks) therefore appears AFTER this confirmation.
 function maybeConfirmForeignComplete(plantId, taskId, proceed) {
   const task = getTask(plantId, taskId);
-  const assignee = task ? membersCache.find(m => m.display_name === task.owner) : null;
+  const assignee = task ? membersCache.find(m => m.id === task.ownerId) : null;
   if (!assignee || assignee.id === currentMemberId) { proceed(); return; }
   pendingForeignComplete = proceed;
   openConfirmCompleteSheet(plantId, task, assignee);
@@ -7236,8 +7089,9 @@ async function handleSaveProfile() {
     activeUser = name;
 
     closeEditProfile();
-    await loadFromSupabase();
-    renderHome();
+    // B18: redraw the screen the person is actually on (it drew Home even from a
+    // plant page, while the app still thought it was showing that plant).
+    if (await loadFromSupabase()) renderApp();
     renderMenuPanel(); // refresh the (still-open) menu so its PROFILE row reflects the new name
   } finally {
     isSaving = false;
@@ -7404,12 +7258,13 @@ function readInstructionsValue() {
   return document.getElementById('sheet-task-instructions')?.value ?? '';
 }
 
-function renderOwnerPills(selectedOwner) {
+// B7b: pills carry the member id (data-owner-id), not the display name.
+function renderOwnerPills(selectedOwnerId) {
   return membersCache.map(m => {
     const color = m.color ?? '#2e7d51';
     const initial = avatarInitial(m.display_name);
-    const sel = m.display_name === selectedOwner ? 'selected' : '';
-    return `<div class="owner-pill ${sel}" data-action="sheet-set-owner" data-owner="${escapeHtml(m.display_name)}" style="--pill-color:${escapeHtml(color)}">` +
+    const sel = m.id === selectedOwnerId ? 'selected' : '';
+    return `<div class="owner-pill ${sel}" data-action="sheet-set-owner" data-owner-id="${escapeHtml(m.id)}" style="--pill-color:${escapeHtml(color)}">` +
       `<span class="owner-pill-check">✓</span>` +
       `<span class="owner-pill-initial">${escapeHtml(initial)}</span>${escapeHtml(m.display_name)}</div>`;
   }).join('');
@@ -7487,7 +7342,7 @@ function renderEditTaskSheet(plantId, taskId) {
 
     <div style="display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:0.5px solid #f0f0ee;">
       <label class="form-label" style="font-size:11px;color:#8a8d86;margin:0;text-transform:none;font-weight:500;letter-spacing:normal;flex-shrink:0;">${t('taskSheet.field.owner')}</label>
-      <div class="owner-pill-group" style="flex:1;display:flex;gap:6px;flex-wrap:wrap;margin:0;">${renderOwnerPills(task.owner)}</div>
+      <div class="owner-pill-group" style="flex:1;display:flex;gap:6px;flex-wrap:wrap;margin:0;">${renderOwnerPills(task.ownerId)}</div>
     </div>
 
     <div id="task-recurrence-block" style="padding:10px 16px;">
@@ -7600,7 +7455,7 @@ function renderAddTaskStep2(plantId, typeKey, prefill = {}) {
   // state stays one-off and the onboarding prefill stays interval.
   const effType      = repeating ? recType : 'one-off';
   const freqValue    = prefill.frequency ?? 7;
-  const defaultOwner = prefill.owner ?? activeUser ?? Object.keys(USERS)[0];
+  const defaultOwner = prefill.ownerId ?? currentMemberId;
 
   state.sheetMode = 'add-task-step2';
   state.sheetData = { plantId, typeKey };
@@ -7706,23 +7561,6 @@ function renderAddTaskStep2(plantId, typeKey, prefill = {}) {
   attachInstructionsListeners();
   updateTaskDueLabel();
   syncYearlyRecurrenceUI();
-}
-
-function renderPostTaskNoteSheet(plantId, taskId) {
-  state.sheetMode = 'post-task-note';
-  state.sheetData = { plantId, taskId };
-
-  openSheet(`
-    <div class="sheet-title">${t('notes.postTask.title')} <span class="sheet-title-optional">${t('notes.optional')}</span></div>
-    <div class="form-group">
-      <textarea class="form-textarea" id="post-task-note-text" placeholder="${t('notes.placeholder')}" style="min-height:110px"></textarea>
-    </div>
-    <button class="btn btn-ghost post-task-photo-btn" disabled>&#128247; ${t('notes.addPhoto')}</button>
-    <div class="sheet-actions">
-      <button class="btn btn-ghost" data-action="sheet-skip-post-task-note">${t('notes.postTask.skip')}</button>
-      <button class="btn btn-primary" data-action="sheet-save-post-task-note" data-task="${taskId ?? ''}">${t('notes.saveNote')}</button>
-    </div>
-  `);
 }
 
 // #491: photo-first creation flow. The sheet has two shapes — a capture prompt
@@ -8091,7 +7929,7 @@ function openPhotoFullscreen(url, noteId = null, plantId = null, bare = false) {
         <span class="photo-fullscreen-plant-tile">${plantTileInner}</span>
         <div>
           <div class="photo-fullscreen-plant-name">${escapeHtml(currentPlant?.name ?? '')}</div>
-          <div class="photo-fullscreen-photo-count">${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}</div>
+          <div class="photo-fullscreen-photo-count">${tn('photos.count', photoCount, { n: photoCount })}</div>
         </div>
       </div>
       <button type="button" class="photo-fullscreen-close" aria-label="${t('photos.aria.close')}">&times;</button>
@@ -8362,7 +8200,8 @@ async function handleEditNotePhotoFileSelected(file) {
       // #493: adding or replacing a photo on an existing note re-stamps recency.
       // created_at deliberately stays put — it means note-creation time only, and
       // relying on it here is exactly the defect this column fixes.
-      .update({ photo_url: photoUrl, photo_added_at: 'now' })
+      // B18: a real photo replaces the "use default photo" choice, so clear the flag.
+      .update({ photo_url: photoUrl, photo_added_at: 'now', is_default_photo: false })
       .eq('id', noteId);
     if (noteErr) throw noteErr;
     // Saved: from here on a failure (e.g. redrawing the sheet) must not roll back.
@@ -8643,7 +8482,7 @@ async function handleSaveNewPlant() {
 
   try {
   const typedName = state.sheetData.plantName || document.getElementById('sheet-plant-name')?.value?.trim();
-  if (!typedName) { alert(t('dialog.alertPlantNameRequired')); reEnable(); return; }
+  if (!typedName) { showFieldError(document.getElementById('sheet-plant-name'), t('dialog.alertPlantNameRequired')); reEnable(); return; }
 
   const isDuplicate = plants.some(p => p.name.toLowerCase() === typedName.toLowerCase());
   let name;
@@ -8743,7 +8582,7 @@ async function handleSaveNewTask() {
   let name, icon, type, customName, customIcon;
   if (isCustom) {
     customName = document.getElementById('sheet-custom-name')?.value?.trim();
-    if (!customName) { alert(t('dialog.alertTaskNameRequired')); return; }
+    if (!customName) { showFieldError(document.getElementById('sheet-custom-name'), t('dialog.alertTaskNameRequired')); return; }
     customIcon = document.querySelector('#sheet .icon-option.selected')?.dataset.icon ?? '🌿';
     name = customName;
     icon = customIcon;
@@ -8768,15 +8607,15 @@ async function handleSaveNewTask() {
 
   if (recType === 'interval') {
     const freq = parseInt(document.getElementById('sheet-frequency')?.value ?? '');
-    if (!freq || freq < 1) { alert(t('dialog.alertFrequencyInvalid')); return; }
+    if (!freq || freq < 1) { showFieldError(document.getElementById('sheet-frequency'), t('dialog.alertFrequencyInvalid')); return; }
     frequencyDays = freq;
   } else if (recType === 'weekdays') {
     weekdays = [...document.querySelectorAll('#sheet .weekday-btn.selected')].map(b => parseInt(b.dataset.day));
-    if (weekdays.length === 0) { alert(t('dialog.alertWeekdayRequired')); return; }
+    if (weekdays.length === 0) { showFieldError(document.querySelector('#sheet .weekday-btn')?.parentElement, t('dialog.alertWeekdayRequired')); return; }
   } else if (recType === 'yearly') {
     yearlyMonth = parseInt(document.getElementById('yearly-month')?.value ?? '');
     yearlyDay   = parseInt(document.getElementById('yearly-day')?.value ?? '');
-    if (!yearlyMonth || !yearlyDay) { alert(t('dialog.alertMonthDayRequired')); return; }
+    if (!yearlyMonth || !yearlyDay) { showFieldError(document.getElementById('yearly-month')?.parentElement, t('dialog.alertMonthDayRequired')); return; }
   }
 
   // Yearly is anchored by month/day; it has no first-due override.
@@ -8784,12 +8623,13 @@ async function handleSaveNewTask() {
 
   const selectedOwner = document.querySelector('#sheet .owner-pill.selected, #sheet .owner-option.selected');
   // No pill selected: the creator owns it (was hard-coded to the first USERS key, 'Matu').
-  const owner = selectedOwner?.dataset.owner ?? activeUser;
+  const ownerId = selectedOwner?.dataset.ownerId ?? currentMemberId;
 
   const plant = getPlant(pid);
   if (!plant) return;
 
-  const ownerMember = membersCache.find(m => m.display_name === owner);
+  const ownerMember = membersCache.find(m => m.id === ownerId);
+  const owner = ownerMember?.display_name ?? '';
   const sortOrder = plant.tasks.length + 1;
 
   // #456-1: a new task starts with no instructions, so anything non-empty here is
@@ -8851,6 +8691,7 @@ async function handleSaveNewTask() {
     lastDone: null,
     nextDueOverride: firstDueVal,
     paused: false,
+    ownerId: ownerMember?.id ?? null,
     owner,
     instructions: instructionsVal,
     // #456-2: mirror the row we just inserted so the indicator and viewer work
@@ -9047,6 +8888,9 @@ async function handleEvent(e) {
       break;
 
     case 'open-menu':
+      // B18: from Household Activity (a full-screen layer above the menu) the
+      // menu opened behind it. Close that screen first.
+      if (document.getElementById('household-activity-overlay')) closeHouseholdActivity();
       openMenu();
       break;
 
@@ -9196,7 +9040,7 @@ async function handleEvent(e) {
         repeating:  true,
         recType:    'interval',
         frequency:  3,
-        owner:      _obMember?.display_name,
+        ownerId:    _obMember?.id,
       });
       break;
     }
@@ -9253,30 +9097,11 @@ async function handleEvent(e) {
           navigateTo('home');
         } else {
           renderPlantDetail(state.plantId);
-          showDoneToast(plantId, taskId, _doneName);
+          showUndoDoneToast(plantId, taskId, _doneName, getPlant(plantId)?.name ?? '');
         }
       });
       break;
     }
-
-    case 'toast-add-note': {
-      const pid = target.dataset.plant;
-      const tid = target.dataset.task;
-      const _toastEl = document.getElementById('toast');
-      _toastEl?.classList.remove('visible', 'toast--interactive');
-      const _appEl2 = document.getElementById('app');
-      _appEl2.style.pointerEvents = 'none';
-      setTimeout(() => { _appEl2.style.pointerEvents = ''; }, 350);
-      if (pid && tid) renderPostTaskNoteSheet(pid, tid);
-      break;
-    }
-
-    case 'mark-done-with-note':
-      maybeConfirmForeignComplete(plantId, taskId, () => {
-        markTaskDone(plantId, taskId);
-        renderPostTaskNoteSheet(plantId, taskId);
-      });
-      break;
 
     case 'undo-mark-done':
       undoMarkTaskDone(plantId, taskId);
@@ -9343,7 +9168,7 @@ async function handleEvent(e) {
         requestAnimationFrame(() => { _sumRow.classList.add('marking-done'); });
         setTimeout(() => {
           markTaskDone(plantId, taskId);
-          showDoneToast(plantId, taskId, _sumName);
+          showUndoDoneToast(plantId, taskId, _sumName, getPlant(plantId)?.name ?? '');
           renderPlantDetail(state.plantId);
         }, 320);
       });
@@ -9369,7 +9194,7 @@ async function handleEvent(e) {
       maybeConfirmForeignComplete(plantId, taskId, () => {
         markTaskDone(plantId, taskId);
         renderHome();
-        showDoneToast(plantId, taskId, _schedName);
+        showUndoDoneToast(plantId, taskId, _schedName, getPlant(plantId)?.name ?? '');
       });
       break;
     }
@@ -9401,7 +9226,7 @@ async function handleEvent(e) {
       break;
     }
 
-    case 'reschedule-close':
+    // The prompt is a required choice (decided Dec 2026): there is no close.
     case 'reschedule-keep-original': {
       const direction = target.dataset.direction ?? null;
       const daysOffset = Number(target.dataset.days ?? 0);
@@ -9467,11 +9292,6 @@ async function handleEvent(e) {
       break;
     }
 
-    case 'schedule-mark-done-with-note':
-      markTaskDone(plantId, taskId);
-      renderPostTaskNoteSheet(plantId, taskId);
-      break;
-
     case 'schedule-undo-mark-done':
       undoMarkTaskDone(plantId, taskId);
       renderHome();
@@ -9494,11 +9314,6 @@ async function handleEvent(e) {
 
     case 'carelog-mode':
       careLogMode = target.dataset.mode;
-      renderPlantDetail(state.plantId);
-      break;
-
-    case 'reassign-task':
-      reassignTask(plantId, taskId);
       renderPlantDetail(state.plantId);
       break;
 
@@ -9527,7 +9342,7 @@ async function handleEvent(e) {
     }
 
     case 'delete-task':
-      if (confirm(t('dialog.confirmDeleteTask'))) {
+      if (await confirmDialog(t('dialog.confirmDeleteTask'))) {
         // On failure deleteTask shows the error; the sheet stays open to retry.
         if (!(await deleteTask(plantId, taskId))) break;
         closeSheet();
@@ -9550,7 +9365,7 @@ async function handleEvent(e) {
     case 'carelog-open-edit-note': {
       const noteId2 = target.dataset.note;
       if (!noteId2) break;
-      const activeMemberId2 = membersCache.find(m => m.display_name === activeUser)?.id;
+      const activeMemberId2 = currentMemberId;
       const noteToOpen = notes.find(n => n.id === noteId2);
       if (!noteToOpen || noteToOpen.memberId !== activeMemberId2) break;
       renderEditNoteSheet(target.dataset.plant, noteId2);
@@ -9696,10 +9511,10 @@ async function handleEvent(e) {
     }
 
     case 'delete-note': {
-      const activeMemberId = membersCache.find(m => m.display_name === activeUser)?.id;
+      const activeMemberId = currentMemberId;
       const noteToDelete = notes.find(n => n.id === noteId);
       if (!noteToDelete || noteToDelete.memberId !== activeMemberId) break;
-      if (confirm(t('dialog.confirmDeleteNote'))) {
+      if (await confirmDialog(t('dialog.confirmDeleteNote'))) {
         await deleteNote(noteId);
         renderPlantDetail(state.plantId);
       }
@@ -9707,7 +9522,7 @@ async function handleEvent(e) {
     }
 
     case 'edit-note': {
-      const activeMemberId = membersCache.find(m => m.display_name === activeUser)?.id;
+      const activeMemberId = currentMemberId;
       const noteToEdit = notes.find(n => n.id === noteId);
       if (!noteToEdit || noteToEdit.memberId !== activeMemberId) break;
       renderEditNoteSheet(plantId ?? noteToEdit.plantId, noteId);
@@ -9717,8 +9532,16 @@ async function handleEvent(e) {
     case 'sheet-save-edit-note': {
       const _nid = target.dataset.note;
       const textarea = document.getElementById('sheet-edit-note-text');
-      const newText = textarea?.value?.trim();
-      if (!newText) { alert(t('dialog.alertNoteEmpty')); return; }
+      const newText = textarea?.value?.trim() ?? '';
+      // B18: the caption is optional when the note has a photo, real or the
+      // default stand-in (as when adding one); it used to refuse an empty
+      // caption, so a caption couldn't be removed. Only an old text-only note
+      // (from before photos) still needs some text.
+      const _editedNote = notes.find(n => n.id === _nid);
+      if (!newText && !_editedNote?.photoUrl && !_editedNote?.isDefaultPhoto) {
+        showFieldError(textarea, t('dialog.alertNoteOrPhoto'));
+        return;
+      }
       await updateNote(_nid, newText);
       await loadActivityFeed();
       const _restoreTab = sheetEntryTab;
@@ -9731,10 +9554,10 @@ async function handleEvent(e) {
 
     case 'sheet-delete-note': {
       const _nid = target.dataset.note;
-      const activeMemberId = membersCache.find(m => m.display_name === activeUser)?.id;
+      const activeMemberId = currentMemberId;
       const noteToDelete = notes.find(n => n.id === _nid);
       if (!noteToDelete || noteToDelete.memberId !== activeMemberId) break;
-      if (!confirm(t('dialog.confirmDeleteNote'))) break;
+      if (!(await confirmDialog(t('dialog.confirmDeleteNote')))) break;
       await deleteNote(_nid);
       await loadActivityFeed();
       const _restoreTab = sheetEntryTab;
@@ -9756,7 +9579,7 @@ async function handleEvent(e) {
       if (!_nid) break;
       const _note = notes.find(n => n.id === _nid);
       if (!_note?.photoUrl) break;
-      if (!confirm(t('dialog.confirmDeletePhoto'))) break;
+      if (!(await confirmDialog(t('dialog.confirmDeletePhoto')))) break;
       let _meta = state.sheetData?.editNotePhotoMeta;
       if (!_meta?.id) _meta = await fetchPhotoForNote(_nid);
       if (!_meta?.id) { showToast(t('menu.toast.couldNotFindPhoto')); break; }
@@ -9966,7 +9789,7 @@ async function handleEvent(e) {
         const { plantId: _pid, taskId: _tid } = state.sheetData;
         const _existTask = getTask(_pid, _tid);
         if ((_existTask?.recurrenceType ?? 'interval') !== 'one-off') {
-          if (!confirm(t('dialog.confirmRemoveRecurrence'))) break;
+          if (!(await confirmDialog(t('dialog.confirmRemoveRecurrence'), { confirmLabel: t('confirm.remove') }))) break;
         }
       }
       if (container) container.className = `recurrence-${rtype}`;
@@ -10057,15 +9880,15 @@ async function handleEvent(e) {
 
       if (recType === 'interval') {
         const freq = parseInt(document.getElementById('sheet-frequency')?.value ?? '');
-        if (!freq || freq < 1) { alert(t('dialog.alertFrequencyInvalid')); return; }
+        if (!freq || freq < 1) { showFieldError(document.getElementById('sheet-frequency'), t('dialog.alertFrequencyInvalid')); return; }
         frequencyDays = freq;
       } else if (recType === 'weekdays') {
         weekdays = [...document.querySelectorAll('#sheet .weekday-btn.selected')].map(b => parseInt(b.dataset.day));
-        if (weekdays.length === 0) { alert(t('dialog.alertWeekdayRequired')); return; }
+        if (weekdays.length === 0) { showFieldError(document.querySelector('#sheet .weekday-btn')?.parentElement, t('dialog.alertWeekdayRequired')); return; }
       } else if (recType === 'yearly') {
         yearlyMonth = parseInt(document.getElementById('yearly-month')?.value ?? '');
         yearlyDay   = parseInt(document.getElementById('yearly-day')?.value ?? '');
-        if (!yearlyMonth || !yearlyDay) { alert(t('dialog.alertMonthDayRequired')); return; }
+        if (!yearlyMonth || !yearlyDay) { showFieldError(document.getElementById('yearly-month')?.parentElement, t('dialog.alertMonthDayRequired')); return; }
       }
 
       const selectedOwner = document.querySelector('#sheet .owner-pill.selected, #sheet .owner-option.selected');
@@ -10080,7 +9903,7 @@ async function handleEvent(e) {
         recurrenceDay: yearlyDay,
         // No pill selected means the task is unassigned: keep its current owner
         // (often '' → owner_id null). The old 'Matu' fallback silently reassigned it.
-        owner: selectedOwner?.dataset.owner ?? getTask(pid, tid)?.owner ?? '',
+        ownerId: selectedOwner ? (selectedOwner.dataset.ownerId ?? null) : (getTask(pid, tid)?.ownerId ?? null),
       };
       // #439: only write next_due_override when yearly (anchored by month/day →
       // always clear it) or when the user actually edited the date field. If the
@@ -10116,7 +9939,7 @@ async function handleEvent(e) {
         // Emptying a previously non-empty field is destructive — confirm before
         // writing, matching the recurrence-strip guard in sheet-toggle-recurrence.
         if (_prevInstructions && !_nextInstructions) {
-          if (!confirm(t('dialog.confirmClearInstructions'))) break;
+          if (!(await confirmDialog(t('dialog.confirmClearInstructions'), { confirmLabel: t('confirm.clear') }))) break;
         }
         // Attribution is stamped even when clearing — who cleared it, and when,
         // is a real authorship fact.
@@ -10241,6 +10064,8 @@ async function handleEvent(e) {
       const pid     = target.dataset.plant;
       const noteId  = target.dataset.noteId || null;
       const url     = target.dataset.url || null;
+      // O5: deleting here used to be one tap, while Edit Note asked first.
+      if (!(await confirmDialog(t('dialog.confirmDeletePhoto')))) break;
       await deletePlantPhoto({ id: photoId, storage_url: url, note_id: noteId });
       await renderManagePhotosSheet(pid);
       break;
@@ -10251,20 +10076,6 @@ async function handleEvent(e) {
       await runSaveNoteFlow(pid);
       break;
     }
-
-    case 'sheet-save-post-task-note': {
-      const { plantId: pid, taskId: tid } = state.sheetData;
-      const text = document.getElementById('post-task-note-text')?.value?.trim();
-      closeSheet();
-      if (text) await addNote(pid, text, tid);
-      if (state.view === 'plant') renderPlantDetail(pid);
-      else renderHome();
-      break;
-    }
-
-    case 'sheet-skip-post-task-note':
-      closeSheet();
-      break;
 
     case 'plant-detail-tab':
       plantDetailTab = target.dataset.tab;

@@ -21,6 +21,14 @@ import {
 // Snapshot the hash before createClient() processes and clears it.
 const initialHash = window.location.hash;
 
+// OAuth consent: Supabase's OAuth server sends the user here as
+// /oauth/consent?authorization_id=… when an app such as Claude asks to act as
+// them. routeAfterAuth() shows the consent screen instead of the household
+// (after the login screen, if signed out). Cleared once answered.
+let oauthAuthorizationId = window.location.pathname.replace(/\/+$/, '') === '/oauth/consent'
+  ? new URLSearchParams(window.location.search).get('authorization_id')
+  : null;
+
 // B9: a tapped push notification opens the household it came from. The service
 // worker passes it as ?household=<id> when it has to open the app, or posts it to
 // an already-open window. It is held here until someone is signed in, and only
@@ -89,6 +97,13 @@ let activityFeedPollTimer  = null; // #418: single setInterval handle for the vi
 async function routeAfterAuth() {
   window.scrollTo(0, 0);
   if (inRecovery) return;
+
+  // OAuth consent takes over the whole screen; the household loads afterwards
+  // only if the user goes on to open the app.
+  if (oauthAuthorizationId) {
+    await renderOAuthConsent();
+    return;
+  }
 
   // B9: a notification tapped while signed out (or that launched the app) names
   // the household to open. Consumed only by a load that succeeds, so it survives
@@ -569,6 +584,80 @@ async function handleLogin() {
     return;
   }
   await routeAfterAuth();
+}
+
+// ============================================================
+// OAUTH CONSENT (/oauth/consent?authorization_id=…)
+// ============================================================
+// Another app (Claude's Plant Care connector) asks to act as the signed-in
+// user. Supabase Auth's OAuth 2.1 server holds the request; this screen only
+// shows it and passes on the answer. The client name comes from the client's
+// own registration, so it is always escaped. Approving issues the app a
+// normal sign-in token for this user: RLS applies to it as to the app.
+
+let oauthConsentClient = '';
+
+function renderOAuthConsentShell(inner) {
+  document.getElementById('app').innerHTML = `
+    <div class="user-select-screen">
+      <h2>Plant Care</h2>
+      <div class="user-select-buttons" style="max-width:360px;">${inner}</div>
+    </div>`;
+}
+
+function renderOAuthConsentError() {
+  renderOAuthConsentShell(`
+    <p style="font-size:15px;line-height:1.45;text-align:center;margin:0;">${oauthConsentClient
+      ? t('oauth.consent.error', { client: escapeHtml(oauthConsentClient) })
+      : t('oauth.consent.errorNoClient')}</p>
+    <a class="btn btn-primary" href="/" style="width:100%;padding:16px;font-size:16px;text-align:center;text-decoration:none;box-sizing:border-box;">${t('oauth.consent.openApp')}</a>`);
+}
+
+async function renderOAuthConsent() {
+  renderOAuthConsentShell(`<p style="text-align:center;color:#8a8d86;margin:0;">${t('oauth.consent.loading')}</p>`);
+  const { data, error } = await supabaseClient.auth.oauth.getAuthorizationDetails(oauthAuthorizationId);
+  if (error || !data) {
+    console.error('OAuth consent: could not load the request:', error);
+    renderOAuthConsentError();
+    return;
+  }
+  oauthConsentClient = data.client?.name || data.client?.client_name || '';
+  // Already approved earlier for this app: Supabase hands back where to go.
+  if (!data.authorization_id && data.redirect_url) {
+    window.location.replace(data.redirect_url);
+    return;
+  }
+  const { data: userData } = await supabaseClient.auth.getUser();
+  const client = escapeHtml(oauthConsentClient || '?');
+  renderOAuthConsentShell(`
+    <p style="font-size:19px;font-weight:600;text-align:center;margin:0;">${t('oauth.consent.title', { client })}</p>
+    <p style="font-size:14px;line-height:1.45;color:#444;margin:0;">${t('oauth.consent.body', { client })}</p>
+    <p style="font-size:13px;color:#8a8d86;text-align:center;margin:0;">${t('oauth.consent.signedInAs', { email: escapeHtml(userData?.user?.email ?? '') })}
+      · <a href="#" data-action="oauth-other-account" style="color:#3a6b3a;">${t('oauth.consent.otherAccount')}</a></p>
+    <button class="btn btn-primary" data-action="oauth-approve" style="width:100%;padding:16px;font-size:16px;">${t('oauth.consent.allow')}</button>
+    <button class="btn btn-ghost" data-action="oauth-deny" style="width:100%;padding:14px;font-size:15px;">${t('oauth.consent.deny')}</button>`);
+}
+
+async function answerOAuthConsent(approve) {
+  if (!oauthAuthorizationId || isSaving) return;
+  isSaving = true;
+  document.querySelectorAll('[data-action^="oauth-"]').forEach(el => { el.disabled = true; });
+  try {
+    const { data, error } = approve
+      ? await supabaseClient.auth.oauth.approveAuthorization(oauthAuthorizationId)
+      : await supabaseClient.auth.oauth.denyAuthorization(oauthAuthorizationId);
+    if (error || !data?.redirect_url) {
+      console.error('OAuth consent: answer failed:', error);
+      renderOAuthConsentError();
+      return;
+    }
+    posthog.capture(approve ? 'oauth_consent_approved' : 'oauth_consent_denied', { client: oauthConsentClient });
+    oauthAuthorizationId = null;
+    renderOAuthConsentShell(`<p style="text-align:center;color:#8a8d86;margin:0;">${t('oauth.consent.redirecting', { client: escapeHtml(oauthConsentClient || '…') })}</p>`);
+    window.location.replace(data.redirect_url);
+  } finally {
+    isSaving = false;
+  }
 }
 
 function renderPasswordResetScreen(errorMsg) {
@@ -7325,6 +7414,22 @@ async function handleEvent(e) {
 
     case 'login':
       handleLogin();
+      break;
+
+    case 'oauth-approve':
+      answerOAuthConsent(true);
+      break;
+
+    case 'oauth-deny':
+      answerOAuthConsent(false);
+      break;
+
+    case 'oauth-other-account':
+      // Sign out but keep the request: the login screen comes next, and
+      // routeAfterAuth() returns to this consent screen after signing in.
+      e.preventDefault?.();
+      teardownSessionState();
+      supabaseClient.auth.signOut().then(() => { posthog.reset(); renderLoginScreen(); });
       break;
 
     // #450: flips ONLY the input's `type`. The field is never re-rendered, so its

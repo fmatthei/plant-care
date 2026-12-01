@@ -121,6 +121,22 @@ should query Supabase directly, not assume any of this state.
   - `Deno.serve` handler with `OPTIONS` short-circuit
   - Service-role client: `Deno.env.get('SUPABASE_URL')!`, `Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!`
 
+## Offline-first reopen (service worker + saved data)
+
+- `public/sw.js` caches the app shell: navigations are network-first with a
+  1.5 s timeout falling back to the cached page; `/assets/*` (hashed) are
+  cache-first. Cross-origin requests (Supabase, PostHog) pass through. Bump
+  `CACHE` only if the caching scheme itself changes.
+- `src/app.js` saves the loaded household data to localStorage
+  (`data_snapshot_v1`) after each load and when the app goes to the
+  background. `routeAfterAuth()` draws it immediately (`showSavedDataIfAny`)
+  while the real load runs, with an "Updating…" pill. While
+  `showingSavedData` is true, `handleEvent` only allows actions in
+  `SAVED_DATA_SAFE_ACTIONS` (navigation/viewing). **A new action that only
+  looks at things must be added there; anything that writes must not.**
+- The saved copy is ignored if it's over 12 h old or for another user, and is
+  deleted on sign-out and on the login/auth-error screens.
+
 ## UI patterns
 
 - **Event delegation:** every interactive element carries `data-action="..."`

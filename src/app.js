@@ -329,6 +329,10 @@ const TRANSLATIONS = {
     'menu.toast.notificationsEnabledBang':  "🔔 Notifications enabled!",
     'menu.toast.notificationsNotEnabled':   "Notifications weren't enabled",
     'menu.toast.notificationsOffThisDevice': "Notifications turned off on this device",
+    'savedData.updating':                   "Updating…",
+    'savedData.offline':                    "Offline · showing saved data",
+    'savedData.waitToast':                  "One moment — updating first",
+    'savedData.offlineToast':               "You're offline — changes need a connection",
 
     // ── Calendar sync sheet (Brief #44e) ────────────────────────────────────
     // The sheet header title reuses menu.item.syncCalendar ("Sync to Calendar").
@@ -908,6 +912,10 @@ const TRANSLATIONS = {
     'menu.toast.notificationsEnabledBang': "🔔 ¡Notificaciones activadas!",
     'menu.toast.notificationsNotEnabled': "No se activaron las notificaciones",
     'menu.toast.notificationsOffThisDevice': "Notificaciones desactivadas en este dispositivo",
+    'savedData.updating': "Actualizando…",
+    'savedData.offline': "Sin conexión · datos guardados",
+    'savedData.waitToast': "Un momento, actualizando primero",
+    'savedData.offlineToast': "Sin conexión: los cambios necesitan internet",
 
     // calendarSync
     'calendarSync.intro': "Las tareas aparecen como un evento en tu app de calendario.",
@@ -1421,8 +1429,14 @@ async function routeAfterAuth() {
   // a failed sign-in or the can't-connect screen's Retry.
   const fromNotification = pendingNotificationHouseholdId;
 
+  // P2b: draw the data saved on this phone right away, then refresh it below.
+  // While it shows, changes are blocked (see SAVED_DATA_SAFE_ACTIONS) so nothing
+  // is done twice on out-of-date data.
+  const shownSaved = await showSavedDataIfAny(fromNotification);
+
   // routeAfterAuth: if loadFromSupabase already rendered the login, auth-error or
-  // can't-connect screen, bail
+  // can't-connect screen, bail. With saved data on screen, a failed refresh keeps
+  // it and says so instead (handleLoadFailure).
   if (!(await loadFromSupabase(fromNotification ? { householdId: fromNotification } : {}))) return;
   if (!currentMemberId) return;
   if (fromNotification) {
@@ -1448,12 +1462,178 @@ async function routeAfterAuth() {
 
   const currentMember = membersCache.find(m => m.id === currentMemberId);
   if (!currentMember?.display_name) {
+    endSavedData();
     renderNameCaptureScreen();
+    return;
+  }
+
+  // The saved data was already on screen and the person may have moved on to a
+  // plant or tab: redraw where they are with the fresh data instead of jumping
+  // back to Home.
+  if (shownSaved && showingSavedData) {
+    endSavedData();
+    saveDataSnapshot();
+    if (state.view === 'plant' && !getPlant(state.plantId)) navigateTo('home');
+    else renderApp();
+    posthog.capture('tab_viewed', { tab: 'my_plants' });
     return;
   }
 
   navigateTo('home');
   posthog.capture('tab_viewed', { tab: 'my_plants' });
+}
+
+// ============================================================
+// P2b: DATA SAVED ON THE PHONE (instant reopen)
+// ============================================================
+// After every successful load, and whenever the app goes to the background, the
+// household data in memory is saved to localStorage. On the next launch it is
+// drawn immediately while the real load runs. Safeguards:
+//   - an "Updating…" pill shows while it's on screen;
+//   - only actions that look at things work (SAVED_DATA_SAFE_ACTIONS); changes
+//     wait until the refresh has succeeded;
+//   - it is only used if it's for the same signed-in user and under 12 h old;
+//   - it is deleted on sign-out and whenever the login/auth-error screen shows.
+const DATA_SNAPSHOT_KEY = 'data_snapshot_v1';
+const DATA_SNAPSHOT_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+let showingSavedData = false;   // saved data on screen, refresh not yet succeeded
+let savedDataOffline = false;   // …and the last refresh attempt failed
+
+const SAVED_DATA_SAFE_ACTIONS = new Set([
+  'add-note-view-photo', 'carelog-mode', 'carelog-segment', 'carelog-toggle-filters',
+  'close-edit-profile', 'close-household-activity', 'close-menu', 'close-sheet', 'sheet-cancel',
+  'feedback', 'go-home', 'open-household-activity', 'open-menu', 'open-plant',
+  'onboarding-open-plant', 'open-slideshow', 'plant-detail-tab', 'switch-tab',
+  'toggle-household-switcher', 'toggle-notes-show-all', 'toggle-task-instructions',
+  'open-task-instructions', 'user-filter-toggle', 'view-schedule-tab', 'summary-fab-toggle',
+  'summary-fab-collapse', 'toggle-language', 'toggle-password-visibility', 'retry-load',
+  'menu-sign-out', 'sign-out', 'dev-copy-debug-info',
+]);
+
+function saveDataSnapshot() {
+  // Only a fully loaded, current state is worth saving.
+  if (showingSavedData || lastSyncedAt === null) return;
+  if (!currentUserId || !currentMemberId || !householdId) return;
+  if (!membersCache.find(m => m.id === currentMemberId)?.display_name) return;
+  const snap = {
+    v: 1, savedAt: Date.now(), userId: currentUserId,
+    householdId, householdName, userHouseholds, membersCache,
+    currentMemberId, activeUser, plants, notes, activityFeed,
+  };
+  try {
+    localStorage.setItem(DATA_SNAPSHOT_KEY, JSON.stringify(snap));
+  } catch (err) {
+    // Full storage: better no snapshot than a stale one.
+    console.warn('saveDataSnapshot failed:', err);
+    try { localStorage.removeItem(DATA_SNAPSHOT_KEY); } catch (_) { /* ignore */ }
+  }
+}
+
+function clearDataSnapshot() {
+  try { localStorage.removeItem(DATA_SNAPSHOT_KEY); } catch (_) { /* ignore */ }
+}
+
+function readDataSnapshot(userId) {
+  try {
+    const snap = JSON.parse(localStorage.getItem(DATA_SNAPSHOT_KEY) ?? 'null');
+    if (!snap || snap.v !== 1 || snap.userId !== userId) return null;
+    if (!(Date.now() - snap.savedAt < DATA_SNAPSHOT_MAX_AGE_MS)) return null;
+    if (!Array.isArray(snap.plants) || !snap.householdId || !snap.currentMemberId) return null;
+    return snap;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Draws the saved data if there is usable data for the signed-in user. Returns
+// true if it did. The real load runs afterwards and replaces all of it.
+async function showSavedDataIfAny(fromNotification) {
+  if (showingSavedData) return true; // a retry: it's already on screen, don't redraw
+  if (isIOS() && !isStandalone()) return false; // the install takeover comes first
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  const snap = session?.user?.id ? readDataSnapshot(session.user.id) : null;
+  if (!snap) return false;
+  // A notification for another household: wait for that household instead.
+  if (fromNotification && fromNotification !== snap.householdId) return false;
+
+  currentUserId   = snap.userId;
+  householdId     = snap.householdId;
+  householdName   = snap.householdName;
+  userHouseholds  = snap.userHouseholds ?? [];
+  membersCache    = snap.membersCache ?? [];
+  currentMemberId = snap.currentMemberId;
+  activeUser      = snap.activeUser ?? '';
+  plants          = snap.plants;
+  notes           = snap.notes ?? [];
+  activityFeed    = snap.activityFeed ?? [];
+  activeFilter    = activeFilter.filter(name => membersCache.some(m => m.display_name === name));
+  if (!membersCache.find(m => m.id === currentMemberId)?.display_name) {
+    teardownSavedState();
+    return false;
+  }
+  const headerNameEl = document.getElementById('header-household-name');
+  if (headerNameEl) headerNameEl.textContent = householdName ?? t('home.householdFallback');
+
+  showingSavedData = true;
+  savedDataOffline = false;
+  if (fromNotification) activeTab = 'plants';
+  navigateTo('home');
+  renderSavedDataPill();
+  return true;
+}
+
+// Undoes showSavedDataIfAny() when the saved data turns out to be unusable.
+function teardownSavedState() {
+  householdId = null; householdName = null; userHouseholds = []; membersCache = [];
+  currentMemberId = null; activeUser = null; plants = []; notes = []; activityFeed = [];
+}
+
+// The fresh load has replaced the saved data.
+function endSavedData() {
+  showingSavedData = false;
+  savedDataOffline = false;
+  renderSavedDataPill();
+}
+
+// The saved data must not stay around (session rejected, not a member, sign-out).
+function discardSavedData() {
+  endSavedData();
+  clearDataSnapshot();
+}
+
+function renderSavedDataPill() {
+  let pill = document.getElementById('saved-data-pill');
+  if (!showingSavedData) { pill?.remove(); return; }
+  if (!pill) {
+    pill = document.createElement('div');
+    pill.id = 'saved-data-pill';
+    pill.setAttribute('role', 'status');
+    pill.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 10px);left:50%;transform:translateX(-50%);z-index:1300;'
+      + 'background:rgba(30,40,32,0.88);color:#fff;font-size:13px;font-weight:500;padding:6px 14px;border-radius:999px;'
+      + 'box-shadow:0 2px 8px rgba(0,0,0,0.18);pointer-events:none;white-space:nowrap;';
+    document.body.appendChild(pill);
+  }
+  pill.textContent = savedDataOffline ? t('savedData.offline') : t('savedData.updating');
+}
+
+// Saved data on screen but the refresh failed (offline, weak signal): keep it,
+// say so, and try again when the connection or the app comes back.
+function markSavedDataOffline() {
+  savedDataOffline = true;
+  renderSavedDataPill();
+}
+
+let savedDataRetrying = false;
+async function retrySavedDataRefresh() {
+  if (!showingSavedData || savedDataRetrying) return;
+  savedDataRetrying = true;
+  savedDataOffline = false;
+  renderSavedDataPill();
+  try {
+    await routeAfterAuth();
+  } finally {
+    savedDataRetrying = false;
+  }
 }
 
 // Switches to another of the user's households and shows its My Plants tab.
@@ -1555,9 +1735,13 @@ function teardownSessionState() {
   editingNoteId   = null;
 
   localStorage.removeItem('active_household_id');
+  // P2b: the household data saved on this phone goes with the session.
+  discardSavedData();
 }
 
 function renderAuthErrorScreen(message) {
+  // P2b: no household to show — drop any saved data (and its pill).
+  discardSavedData();
   document.getElementById('app').innerHTML = `
     <div class="user-select-screen">
       <h2>${t('auth.error.title')}</h2>
@@ -1586,7 +1770,10 @@ function renderConnectionErrorScreen() {
 // retry screen; otherwise keep what's on screen and say the refresh failed.
 function handleLoadFailure(err) {
   console.error('loadFromSupabase failed:', err);
-  if (lastSyncedAt === null) renderConnectionErrorScreen();
+  // P2b: saved data is on screen — keep it (marked offline) rather than
+  // replacing it with the can't-connect screen.
+  if (showingSavedData) markSavedDataOffline();
+  else if (lastSyncedAt === null) renderConnectionErrorScreen();
   else showToast(t('menu.toast.couldNotLoadPleaseRetry'));
 }
 
@@ -1671,6 +1858,8 @@ function renderOpenInSafariHTML() {
 }
 
 function renderLoginScreen(errorMsg) {
+  // P2b: signed out or session rejected — saved data must not survive this.
+  discardSavedData();
   document.getElementById('app').innerHTML = `
     <div class="user-select-screen">
       <h2>Plant Care</h2>
@@ -2048,6 +2237,10 @@ async function loadFromSupabaseInner({ householdId: requestedHouseholdId } = {})
   }
 
   lastSyncedAt = Date.now();
+  // P2b: keep a copy on the phone for an instant next launch. (While saved data
+  // is still flagged on screen, saveDataSnapshot skips; routeAfterAuth clears
+  // the flag and the next background save picks up the fresh state.)
+  if (!showingSavedData) saveDataSnapshot();
   return true;
 }
 
@@ -8734,6 +8927,15 @@ async function handleEvent(e) {
   const taskId  = target.dataset.task;
   const noteId  = target.dataset.note;
 
+  // P2b: while saved (possibly out-of-date) data is on screen, only looking
+  // around is allowed. A change — e.g. marking done a task someone else already
+  // did — waits until the refresh has brought the real state.
+  if (showingSavedData && !SAVED_DATA_SAFE_ACTIONS.has(action)) {
+    showToast(t(savedDataOffline ? 'savedData.offlineToast' : 'savedData.waitToast'));
+    if (savedDataOffline) retrySavedDataRefresh();
+    return;
+  }
+
   switch (action) {
 
     case 'login':
@@ -11545,7 +11747,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   // device) refreshes without a manual pull. Skipped while a sheet is open so we
   // don't yank state out from under an in-progress edit.
   document.addEventListener('visibilitychange', () => {
+    // P2b: going to the background is the last reliable moment on iOS to save
+    // the current state (including this session's own changes) for next launch.
+    if (document.visibilityState === 'hidden') { saveDataSnapshot(); return; }
     if (document.visibilityState !== 'visible') return;
+    // P2b: saved data still on screen after a failed refresh — try again.
+    if (showingSavedData) { retrySavedDataRefresh(); return; }
     if (lastSyncedAt === null) return;
     if (Date.now() - lastSyncedAt < FOREGROUND_RELOAD_THRESHOLD_MS) return;
     if (document.getElementById('sheet')?.classList.contains('active')) return;
@@ -11556,6 +11763,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       .then(ok => { if (ok) renderApp(); })
       .finally(() => hideReloadIndicator());
   });
+
+  // P2b: connection back while saved data is on screen → refresh now.
+  window.addEventListener('online', () => { if (showingSavedData) retrySavedDataRefresh(); });
+  window.addEventListener('pagehide', () => saveDataSnapshot());
 
   supabaseClient.auth.onAuthStateChange(async (event, session) => {
     try {

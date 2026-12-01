@@ -1,0 +1,16 @@
+{
+  "name": "plant-care-mcp",
+  "private": true,
+  "description": "Local read-only MCP server for Plant Care (prototype). Runs as the signed-in user, so the database's access rules apply.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node check.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@supabase/supabase-js": "2.120.0",
+    "zod": "4.6.7"
+  }
+}

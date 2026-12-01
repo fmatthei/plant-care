@@ -1,4 +1,7 @@
-import webpush from 'npm:web-push';
+// Pinned: unpinned resolved to web-push 4.0.0 (Nov 2026) on the 2026-11-30
+// redeploy and the function failed to boot (BOOT_ERROR). 3.6.7 is the version
+// the function ran on before.
+import webpush from 'npm:web-push@3.6.7';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const CORS_HEADERS = {
@@ -64,7 +67,7 @@ Deno.serve(async (req) => {
   // 2. Fetch push subscriptions for those members
   const { data: subscriptions, error: subsError } = await supabase
     .from('push_subscriptions')
-    .select('subscription')
+    .select('id, subscription')
     .in('household_member_id', recipientIds);
 
   if (subsError) console.error('notify-care-log: subscriptions fetch error:', subsError);
@@ -94,12 +97,30 @@ Deno.serve(async (req) => {
     title: 'Plant Care',
     body,
     icon: '/icons/plant-care-icon-192.png',
+    // B9: tapping the notification opens the household it came from. The service
+    // worker opens `url` when the app is closed, and posts household_id to an
+    // open window otherwise.
+    url: household_id ? `/?household=${encodeURIComponent(household_id)}` : '/',
+    household_id: household_id ?? null,
   });
 
   // 5. Send to all subscriptions; allSettled so one failure doesn't abort others
-  await Promise.allSettled(
+  const results = await Promise.allSettled(
     subscriptions.map((row) => webpush.sendNotification(row.subscription, payload)),
   );
+
+  // 6. B9: a 404/410 from the push service means the endpoint no longer exists
+  //    (app removed from the Home Screen, permission revoked, new phone). Delete
+  //    those rows so they aren't retried forever.
+  const goneIds = results
+    .map((r, i) => (r.status === 'rejected' && [404, 410].includes((r.reason as { statusCode?: number })?.statusCode ?? 0))
+      ? subscriptions[i].id
+      : null)
+    .filter((id): id is string => !!id);
+  if (goneIds.length) {
+    const { error: pruneError } = await supabase.from('push_subscriptions').delete().in('id', goneIds);
+    if (pruneError) console.error('notify-care-log: prune error:', pruneError);
+  }
 
   return new Response('ok', { headers: CORS_HEADERS });
 });

@@ -326,6 +326,7 @@ const TRANSLATIONS = {
     'menu.toast.notificationsEnabled':      "Notifications enabled",
     'menu.toast.notificationsEnabledBang':  "🔔 Notifications enabled!",
     'menu.toast.notificationsNotEnabled':   "Notifications weren't enabled",
+    'menu.toast.notificationsOffThisDevice': "Notifications turned off on this device",
 
     // ── Calendar sync sheet (Brief #44e) ────────────────────────────────────
     // The sheet header title reuses menu.item.syncCalendar ("Sync to Calendar").
@@ -904,6 +905,7 @@ const TRANSLATIONS = {
     'menu.toast.notificationsEnabled': "Notificaciones activadas",
     'menu.toast.notificationsEnabledBang': "🔔 ¡Notificaciones activadas!",
     'menu.toast.notificationsNotEnabled': "No se activaron las notificaciones",
+    'menu.toast.notificationsOffThisDevice': "Notificaciones desactivadas en este dispositivo",
 
     // calendarSync
     'calendarSync.intro': "Las tareas aparecen como un evento en tu app de calendario.",
@@ -1309,6 +1311,23 @@ const USERS = {
 // Snapshot the hash before createClient() processes and clears it.
 const initialHash = window.location.hash;
 
+// B9: a tapped push notification opens the household it came from. The service
+// worker passes it as ?household=<id> when it has to open the app, or posts it to
+// an already-open window. It is held here until someone is signed in, and only
+// honoured if that person belongs to the household (loadFromSupabaseInner
+// ignores ids that aren't theirs).
+let pendingNotificationHouseholdId = null;
+{
+  const params = new URLSearchParams(window.location.search);
+  const hh = params.get('household');
+  if (hh) {
+    pendingNotificationHouseholdId = hh;
+    params.delete('household');
+    const qs = params.toString();
+    history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash);
+  }
+}
+
 const supabaseClient = window.supabase.createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);
 
 const DEFAULT_PLANTS = [
@@ -1392,10 +1411,20 @@ async function routeAfterAuth() {
   window.scrollTo(0, 0);
   if (inRecovery) return;
 
+  // B9: a notification tapped while signed out (or that launched the app) names
+  // the household to open. Consumed only by a load that succeeds, so it survives
+  // a failed sign-in or the can't-connect screen's Retry.
+  const fromNotification = pendingNotificationHouseholdId;
+
   // routeAfterAuth: if loadFromSupabase already rendered the login, auth-error or
   // can't-connect screen, bail
-  if (!(await loadFromSupabase())) return;
+  if (!(await loadFromSupabase(fromNotification ? { householdId: fromNotification } : {}))) return;
   if (!currentMemberId) return;
+  if (fromNotification) {
+    pendingNotificationHouseholdId = null;
+    if (householdId === fromNotification) localStorage.setItem('active_household_id', householdId);
+    activeTab = 'plants';
+  }
 
   // #319/#321/#396: iOS browser-tab users must install to Home Screen. Gated
   // AFTER loadFromSupabase() validates the session (currentMemberId set above)
@@ -1420,6 +1449,49 @@ async function routeAfterAuth() {
 
   navigateTo('home');
   posthog.capture('tab_viewed', { tab: 'my_plants' });
+}
+
+// Switches to another of the user's households and shows its My Plants tab.
+// The new household becomes active only once its data has loaded. If the load
+// fails, the app stays on the current household (a toast says so) instead of
+// showing one household's name over another's plants. Returns true on success.
+async function switchToHousehold(newId) {
+  showReloadIndicator();
+  let switched;
+  try {
+    switched = await loadFromSupabase({ householdId: newId });
+  } finally {
+    hideReloadIndicator();
+  }
+  if (!switched || householdId !== newId) return false;
+  localStorage.setItem('active_household_id', newId);
+  activeTab = 'plants';
+  activeFilter = []; // a filter chosen in one household doesn't carry to another
+  navigateTo('home');
+  return true;
+}
+
+// B9: the service worker posts this when a notification is tapped while the app
+// is open (in the foreground or the background).
+async function handleNotificationTapped(targetHouseholdId) {
+  // Signed out: keep the login screen, remember the household for after sign-in.
+  // Used to refresh the feed and render a half-empty Home over the login screen.
+  if (!currentMemberId) {
+    if (targetHouseholdId) pendingNotificationHouseholdId = targetHouseholdId;
+    return;
+  }
+  if (targetHouseholdId && targetHouseholdId !== householdId
+      && userHouseholds.some(h => h.id === targetHouseholdId)) {
+    if (document.getElementById('sheet')?.classList.contains('active')) closeSheet();
+    await switchToHousehold(targetHouseholdId);
+    return;
+  }
+  await loadActivityFeed();
+  // Don't yank an in-progress edit away; otherwise show My Plants, where Recent
+  // Activity lists the new entry.
+  if (document.getElementById('sheet')?.classList.contains('active')) { renderApp(); return; }
+  activeTab = 'plants';
+  navigateTo('home');
 }
 
 // #465: the inverse of a successful sign-in, shared by both sign-out paths so the
@@ -1473,6 +1545,7 @@ function teardownSessionState() {
 
   // Holds member display names from the household just left.
   activeFilter    = [];
+  setPushStateThisDevice(null, null);
   notesShowAll    = new Set();
   editingNoteId   = null;
 
@@ -3039,7 +3112,20 @@ async function deletePlant(plantId) {
       .is('deleted_at', null);
     if (tasksError) console.error('deletePlant tasks error:', tasksError);
 
+    // B15: the plant's notes go with it (marked deleted, like the plant and its
+    // tasks). Photo files and plant_photos rows are deliberately kept, so a
+    // deleted plant can be restored by hand with its photos.
+    const { error: notesError } = await supabaseClient
+      .from('notes')
+      .update({ deleted_at: now })
+      .eq('plant_id', plantId)
+      .is('deleted_at', null);
+    if (notesError) console.error('deletePlant notes error:', notesError);
+
     plants = plants.filter(p => p.id !== plantId);
+    notes = notes.filter(n => n.plantId !== plantId);
+    // Recent Activity otherwise keeps listing the deleted plant until a reload.
+    activityFeed = activityFeed.filter(item => item.plantId !== plantId);
     return true;
   } finally {
     isSaving = false;
@@ -3182,6 +3268,32 @@ async function uploadPlantPhoto(blob, plantId) {
   if (error) throw error;
   const { data } = supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).getPublicUrl(path);
   return { publicUrl: data.publicUrl, path };
+}
+
+// B15: best-effort removal of storage files nothing refers to any more. A failure
+// only leaves a file behind, so it is logged, never shown.
+async function removeStorageFiles(paths, context) {
+  if (!paths?.length) return;
+  const { error } = await supabaseClient.storage.from(PLANT_PHOTOS_BUCKET).remove(paths);
+  if (error) console.error(`${context}: storage remove error:`, error);
+}
+
+// B15: deletes a replaced plant icon file, but only if it is this plant's own
+// upload (path starts with "<plantId>/" — never shared files such as
+// test-assets/) and no note or plant_photos row still points at it.
+async function removeUnusedPlantIconFile(url, plantId) {
+  const path = storagePathFromPublicUrl(url);
+  if (!path || !path.startsWith(`${plantId}/`)) return;
+  const [notesRes, photosRes] = await Promise.all([
+    supabaseClient.from('notes').select('id', { count: 'exact', head: true }).eq('photo_url', url),
+    supabaseClient.from('plant_photos').select('id', { count: 'exact', head: true }).eq('storage_url', url),
+  ]);
+  if (notesRes.error || photosRes.error) {
+    console.error('removeUnusedPlantIconFile: reference check failed:', notesRes.error ?? photosRes.error);
+    return;
+  }
+  if ((notesRes.count ?? 0) > 0 || (photosRes.count ?? 0) > 0) return;
+  await removeStorageFiles([path], 'removeUnusedPlantIconFile');
 }
 
 function storagePathFromPublicUrl(url) {
@@ -6129,6 +6241,12 @@ function openMenu() {
   document.body.classList.add('menu-open');
   document.getElementById('menu-panel').classList.add('active');
   document.getElementById('menu-overlay').classList.add('active');
+  // B9: the Notifications row shows this device's real state, so re-check it
+  // each time the menu opens (another device, a reinstall or iOS Settings may
+  // have changed it).
+  refreshPushStateThisDevice().then(changed => {
+    if (changed && document.getElementById('menu-panel')?.classList.contains('active')) renderMenuPanel();
+  });
 }
 
 function closeMenu() {
@@ -6698,8 +6816,11 @@ function renderMenuPanel() {
       ${('Notification' in window && Notification.permission === 'denied')
         ? `<button class="menu-item" data-action="menu-notifications">🔔 ${t('menu.notifications.label')} &middot; <span style="color:#c0392b;">${t('menu.notifications.blocked')}</span></button>
         <div style="padding:0 20px 12px;font-size:12px;color:#999;line-height:1.4;">${t('onboarding.reminders.blockedBody', { path: isIOS() ? t('onboarding.reminders.blockedPathIos') : t('onboarding.reminders.blockedPathAndroid') })}</div>`
-        : membersCache.find(m => m.id === currentMemberId)?.notifications_enabled
-        ? `<button class="menu-item" style="color:#3a6b3a;opacity:0.7;" disabled>🔔 ${t('menu.notifications.label')} &middot; ${t('menu.notifications.on')}</button>`
+        : pushStateThisDevice.memberId !== currentMemberId || pushStateThisDevice.on === null
+        // B9: still checking this device's subscription — no On/Off yet.
+        ? `<button class="menu-item" disabled>🔔 ${t('menu.notifications.label')}</button>`
+        : pushStateThisDevice.on
+        ? `<button class="menu-item" data-action="menu-notifications-off">🔔 ${t('menu.notifications.label')} &middot; <span style="color:#3a6b3a;">${t('menu.notifications.on')}</span></button>`
         : `<button class="menu-item" data-action="menu-notifications">🔔 ${t('menu.notifications.label')} &middot; <span style="color:#aaa;">${t('menu.notifications.off')}</span></button>`}
       <button class="menu-item" data-action="open-calendar-sync">📅 ${t('menu.item.syncCalendar')}</button>
     </div>
@@ -7897,8 +8018,11 @@ async function handleEditNotePhotoFileSelected(file) {
   }
   if (!blob) return;
 
+  let uploadedPath = null;
+  let insertedPhotoId = null;
   try {
     const upRes = await uploadPlantPhoto(blob, plantId);
+    uploadedPath = upRes.path;
     const photoUrl = upRes.publicUrl;
     posthog.capture('photo_added', { plant_id: plantId });
     const { data: photoRow, error: ppErr } = await supabaseClient
@@ -7907,6 +8031,7 @@ async function handleEditNotePhotoFileSelected(file) {
       .select('id, plant_id, note_id, storage_url, created_at')
       .single();
     if (ppErr) throw ppErr;
+    insertedPhotoId = photoRow.id;
     const { error: noteErr } = await supabaseClient
       .from('notes')
       // #493: adding or replacing a photo on an existing note re-stamps recency.
@@ -7915,11 +8040,21 @@ async function handleEditNotePhotoFileSelected(file) {
       .update({ photo_url: photoUrl, photo_added_at: 'now' })
       .eq('id', noteId);
     if (noteErr) throw noteErr;
+    // Saved: from here on a failure (e.g. redrawing the sheet) must not roll back.
+    uploadedPath = null;
+    insertedPhotoId = null;
     note.photoUrl = photoUrl;
     if (state.sheetData) state.sheetData.editNotePhotoMeta = photoRow;
     await refreshEditNotePhotoSection();
   } catch (err) {
     console.error('[editNotePhoto] upload/attach failed:', err);
+    // B15: undo whatever was saved before the failure, so no file or photo row
+    // is left pointing at nothing (or at a note that doesn't show it).
+    if (insertedPhotoId) {
+      const { error: rbErr } = await supabaseClient.from('plant_photos').delete().eq('id', insertedPhotoId);
+      if (rbErr) console.error('[editNotePhoto] rollback row error:', rbErr);
+    }
+    if (uploadedPath) removeStorageFiles([uploadedPath], '[editNotePhoto] rollback');
     showToast(t('menu.toast.couldNotSavePhoto'));
   }
 }
@@ -8069,11 +8204,13 @@ async function handleSavePlant() {
   const date  = document.getElementById('sheet-acquired-date')?.value;
 
   let newPhotoUrl = null;
+  let uploadedPath = null;
   if (sd.editIconMode === 'photo') {
     if (sd.pendingPlantPhoto?.blob) {
       try {
         const upRes = await uploadPlantPhoto(sd.pendingPlantPhoto.blob, pid);
         newPhotoUrl = upRes.publicUrl;
+        uploadedPath = upRes.path;
       } catch (err) {
         // Used to fall back to the old photo and still say "Plant saved".
         // Keep the sheet open with the new photo so Save can be retried.
@@ -8108,9 +8245,15 @@ async function handleSavePlant() {
     .eq('id', pid);
   if (saveError) {
     console.error('handleSavePlant error:', saveError);
+    // B15: the new photo was never attached to anything — don't leave it in storage.
+    if (uploadedPath) removeStorageFiles([uploadedPath], 'handleSavePlant rollback');
     showToast(t('menu.toast.couldNotSavePleaseRetry'));
     return;
   }
+
+  // B15: the old icon photo is no longer used once replaced (or swapped for an emoji).
+  const oldPhotoUrl = plant.photoUrl ?? null;
+  if (oldPhotoUrl && oldPhotoUrl !== newPhotoUrl) removeUnusedPlantIconFile(oldPhotoUrl, pid);
 
   updatePlantInfo(pid, localUpdates);
 
@@ -8221,6 +8364,8 @@ async function handleSaveNewPlant() {
       if (updErr) {
         console.error('handleSaveNewPlant: photo_url update error:', updErr);
         photoUrl = null;
+        // B15: nothing points at the uploaded file — remove it.
+        removeStorageFiles([upRes.path], 'handleSaveNewPlant rollback');
       }
     } catch (err) {
       console.error('handleSaveNewPlant: photo upload error:', err);
@@ -8545,21 +8690,7 @@ async function handleEvent(e) {
       switcher?.classList.remove('open');
       pill?.classList.remove('open');
       pill?.setAttribute('aria-expanded', 'false');
-      // The new household becomes active only once its data has loaded. If the
-      // load fails, the app stays on the current household (a toast says so)
-      // instead of showing one household's name over another's plants.
-      showReloadIndicator();
-      let switched;
-      try {
-        switched = await loadFromSupabase({ householdId: newId });
-      } finally {
-        hideReloadIndicator();
-      }
-      if (!switched || householdId !== newId) break;
-      localStorage.setItem('active_household_id', newId);
-      activeTab = 'plants';
-      activeFilter = []; // a filter chosen in one household doesn't carry to another
-      navigateTo('home');
+      await switchToHousehold(newId);
       break;
     }
 
@@ -8667,6 +8798,15 @@ async function handleEvent(e) {
     case 'cal-card-subscribe':
       openCalendarSyncSheet();
       break;
+
+    case 'menu-notifications-off': {
+      // B9: turns notifications off for this device only; other devices keep them.
+      target.disabled = true;
+      const off = await unsubscribeThisDeviceFromPush();
+      renderMenuPanel();
+      showToast(off ? t('menu.toast.notificationsOffThisDevice') : t('menu.toast.couldNotSavePleaseRetry'));
+      break;
+    }
 
     case 'sheet-enable-notifications': {
       // #341: only persist + celebrate on genuine success; denial/failure writes nothing.
@@ -9910,7 +10050,7 @@ async function registerServiceWorker() {
   // shows without the user closing and reopening the PWA.
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'notification-tapped') {
-      loadActivityFeed().then(() => renderApp());
+      handleNotificationTapped(event.data.householdId ?? null);
     }
   });
 }
@@ -9931,22 +10071,91 @@ async function subscribeToPush() {
       applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
     });
 
-    if (membersCache.length === 0) await loadFromSupabase();
-    const member = membersCache.find(m => m.display_name === activeUser);
-    if (!member) return false;
+    if (!currentMemberId) return false;
 
+    // B9: one row per device (keyed by endpoint), so enabling on a second device
+    // adds it instead of replacing the first device's subscription.
     const { error } = await supabaseClient
       .from('push_subscriptions')
       .upsert(
-        { household_member_id: member.id, subscription: subscription.toJSON() },
-        { onConflict: 'household_member_id' }
+        { household_member_id: currentMemberId, subscription: subscription.toJSON() },
+        { onConflict: 'household_member_id,endpoint' }
       );
     if (error) { console.error('[Push] upsert error:', error); return false; }
+    setPushStateThisDevice(currentMemberId, true);
     return true;
   } catch (err) {
     console.error('[Push] subscription failed:', err);
     return false;
   }
+}
+
+// B9: whether THIS device receives the current household's notifications, i.e.
+// it has a browser push subscription and a push_subscriptions row for the current
+// member with that endpoint. `on` is null while unknown. Keyed by member so a
+// value from another household is never shown.
+let pushStateThisDevice = { memberId: null, on: null };
+// Bumped whenever the state is set directly (enable/disable), so a check that
+// started earlier can't overwrite the newer answer when it finishes.
+let pushStateVersion = 0;
+function setPushStateThisDevice(memberId, on) {
+  pushStateVersion++;
+  pushStateThisDevice = { memberId, on };
+}
+
+async function getThisDevicePushSubscription() {
+  if (!swRegistration || !('PushManager' in window)) return null;
+  try { return await swRegistration.pushManager.getSubscription(); }
+  catch (err) { console.error('[Push] getSubscription failed:', err); return null; }
+}
+
+// Returns true if the stored state changed (so the menu should re-render).
+async function refreshPushStateThisDevice() {
+  const memberId = currentMemberId;
+  if (!memberId) return false;
+  const prev = pushStateThisDevice;
+  const startVersion = pushStateVersion;
+  let on = false;
+  const sub = await getThisDevicePushSubscription();
+  if (sub) {
+    const { data, error } = await supabaseClient
+      .from('push_subscriptions')
+      .select('id')
+      .eq('household_member_id', memberId)
+      .eq('endpoint', sub.endpoint)
+      .limit(1);
+    if (error) { console.error('[Push] state check failed:', error); on = null; }
+    else on = (data?.length ?? 0) > 0;
+  }
+  if (currentMemberId !== memberId) return false; // switched household meanwhile
+  if (pushStateVersion !== startVersion) return false; // enabled/disabled meanwhile
+  pushStateThisDevice = { memberId, on };
+  return prev.memberId !== memberId || prev.on !== on;
+}
+
+// Removes this device's subscription for the current household only. The
+// browser subscription itself is kept: the same endpoint may still be in use
+// for the user's other households, and with no row nothing is sent to it.
+async function unsubscribeThisDeviceFromPush() {
+  const memberId = currentMemberId;
+  if (!memberId) return false;
+  const sub = await getThisDevicePushSubscription();
+  if (sub) {
+    const { error } = await supabaseClient
+      .from('push_subscriptions')
+      .delete()
+      .eq('household_member_id', memberId)
+      .eq('endpoint', sub.endpoint);
+    if (error) { console.error('[Push] unsubscribe failed:', error); return false; }
+  }
+  setPushStateThisDevice(memberId, false);
+  // Keep the member-level flag meaning "receives notifications on some device".
+  const { count, error: countError } = await supabaseClient
+    .from('push_subscriptions')
+    .select('id', { count: 'exact', head: true })
+    .eq('household_member_id', memberId);
+  if (!countError && count === 0) await setNotificationsEnabled(false);
+  return true;
 }
 
 // #332: persist the notification preference on the current member's

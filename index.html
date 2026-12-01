@@ -9,6 +9,13 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icons/plant-care-icon-512.png">
   <title>Plant Care</title>
+  <!-- Boot spinner styles inline, so the spinner paints with the page itself
+       and never waits on the stylesheet (style.css repeats them). -->
+  <style>
+    .app-boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+    .app-boot-spinner{width:32px;height:32px;border-radius:50%;border:3px solid rgba(46,125,81,.2);border-top-color:#2e7d51;animation:app-boot-spin .8s linear infinite}
+    @keyframes app-boot-spin{to{transform:rotate(360deg)}}
+  </style>
   <link rel="stylesheet" href="/src/style.css">
   <script>
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host+"/static/array.js",window.__startPostHog=function(){window.__startPostHog=function(){};(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r)};var u=e;for(a!==void 0?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return a!=="posthog"&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+".people (stub)"},o="capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys onSessionId".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);

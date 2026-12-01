@@ -1,13 +1,14 @@
 // P2b: caches the app's own files so a reopen doesn't wait on the network.
-//   - The page (navigations): network first, but if the network hasn't
-//     answered within NAV_TIMEOUT_MS (weak signal) or fails (offline), the last
-//     saved copy is used. A good connection therefore always gets the newest
-//     version, exactly as before.
+//   - The page (navigations): the saved copy is used immediately, and a fresh
+//     copy is fetched in the background for next time ("stale while
+//     revalidate"). Waiting for the network first (up to 1.5 s) showed a blank
+//     screen on phones whose connection was slow to wake. Consequence: a new
+//     deploy takes effect on the second launch after it, not the first.
+//     Without a saved copy (first visit) it's a normal network load.
 //   - /assets/*: Vite puts a content hash in every file name, so a file never
 //     changes — served from the cache, fetched once.
 //   - Everything else (Supabase, PostHog, icons…) passes through untouched.
 const CACHE = 'app-shell-v2';
-const NAV_TIMEOUT_MS = 1500;
 
 // Take over as soon as a new version is installed, instead of waiting until every
 // app window is closed (an iOS PWA kept in the background could stay on the old
@@ -18,9 +19,13 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   await self.clients.claim();
 })()));
 
-// After saving a new copy of the page, drop cached assets it no longer uses.
-async function pruneAssets(cache, html) {
-  const keep = new Set([...html.matchAll(/\/assets\/[^"'\s)]+/g)].map(m => m[0]));
+const assetRefs = html => [...html.matchAll(/\/assets\/[^"'\s)]+/g)].map(m => m[0]);
+
+// After saving a new copy of the page, drop cached assets that neither the new
+// copy nor the previous one uses. The previous one's are kept because the page
+// on screen right now may be that previous copy, still loading its files.
+async function pruneAssets(cache, newHtml, oldHtml) {
+  const keep = new Set([...assetRefs(newHtml), ...assetRefs(oldHtml ?? '')]);
   for (const req of await cache.keys()) {
     const path = new URL(req.url).pathname;
     if (path.startsWith('/assets/') && !keep.has(path)) await cache.delete(req);
@@ -29,21 +34,31 @@ async function pruneAssets(cache, html) {
 
 async function handleNavigation(event) {
   const cache = await caches.open(CACHE);
+  const cached = await cache.match('/', { ignoreVary: true });
+  const oldHtml = cached ? await cached.clone().text() : null;
   const network = fetch(event.request).then(async res => {
     if (res.ok) {
-      await cache.put('/', res.clone());
-      pruneAssets(cache, await res.clone().text()).catch(() => {});
+      const html = await res.clone().text();
+      // Save the new page only once every file it needs is saved too, so the
+      // saved copy can always start offline. If any file fails, the previous
+      // copy stays (and is tried again next launch).
+      try {
+        for (const path of new Set(assetRefs(html))) {
+          if (await cache.match(path, { ignoreVary: true })) continue;
+          const assetRes = await fetch(path);
+          if (!assetRes.ok) throw new Error(`asset ${path}: ${assetRes.status}`);
+          await cache.put(path, assetRes);
+        }
+        await cache.put('/', res.clone());
+        await pruneAssets(cache, html, oldHtml);
+      } catch (_) { /* keep the previous saved copy */ }
     }
     return res;
   });
-  const cached = await cache.match('/', { ignoreVary: true });
   if (!cached) return network;
-  // Keep the network request going (to refresh the cache) even if the cached
-  // copy is used.
+  // Use the saved copy now; keep the network request going to refresh it.
   event.waitUntil(network.catch(() => {}));
-  const timeout = new Promise(resolve => setTimeout(() => resolve(null), NAV_TIMEOUT_MS));
-  const winner = await Promise.race([network.catch(() => null), timeout]);
-  return winner ?? cached;
+  return cached;
 }
 
 async function handleAsset(request) {

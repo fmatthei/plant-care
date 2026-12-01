@@ -123,10 +123,15 @@ should query Supabase directly, not assume any of this state.
 
 ## Offline-first reopen (service worker + saved data)
 
-- `public/sw.js` caches the app shell: navigations are network-first with a
-  1.5 s timeout falling back to the cached page; `/assets/*` (hashed) are
-  cache-first. Cross-origin requests (Supabase, PostHog) pass through. Bump
-  `CACHE` only if the caching scheme itself changes.
+- `public/sw.js` caches the app shell: navigations serve the cached page
+  immediately and refresh it in the background (stale-while-revalidate), so a
+  deploy reaches a phone on its **second** launch after the deploy. The new
+  page is only cached once all its `/assets/*` are cached, so the saved copy
+  can always start offline. `/assets/*` (hashed) are cache-first. Cross-origin
+  requests (Supabase, PostHog) pass through. Bump `CACHE` only if the caching
+  scheme itself changes.
+- Network-first navigation (waiting up to 1.5 s) was tried first and showed a
+  blank screen on iPhone while the connection woke up — don't go back to it.
 - `src/app.js` saves the loaded household data to localStorage
   (`data_snapshot_v1`) after each load and when the app goes to the
   background. `routeAfterAuth()` draws it immediately (`showSavedDataIfAny`)

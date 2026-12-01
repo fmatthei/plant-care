@@ -9,3 +9,11 @@
   for = "/*"
   [headers.values]
     Cache-Control = "no-cache"
+
+# Vite puts a content hash in every file name under /assets/ (index-Bi3mr_qD.css),
+# so a file at a given URL never changes: browsers can keep it for a year without
+# re-checking. index.html stays no-cache above, so new deploys are still picked up.
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

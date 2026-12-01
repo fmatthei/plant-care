@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
   const payload = JSON.stringify({
     title: 'Plant Care',
     body,
-    icon: '/favicon.ico',
+    icon: '/icons/plant-care-icon-192.png',
   });
 
   // 5. Send to all subscriptions; allSettled so one failure doesn't abort others

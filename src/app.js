@@ -242,7 +242,7 @@ const TRANSLATIONS = {
     'auth.reset.newPasswordPlaceholder':     "New password",
     'auth.reset.confirmPasswordPlaceholder': "Confirm new password",
     'auth.reset.save':                       "Save",
-    'auth.reset.errorTooShort':              "Password must be at least 6 characters.",
+    'auth.reset.errorTooShort':              "Password must be at least 8 characters.",
     'auth.reset.errorMismatch':              "Passwords do not match.",
     'auth.reset.successTitle':               "Password Updated",
     'auth.reset.successBody':                "Your password has been updated. Redirecting to sign in…",
@@ -826,7 +826,7 @@ const TRANSLATIONS = {
     'auth.reset.newPasswordPlaceholder': "Nueva contraseña",
     'auth.reset.confirmPasswordPlaceholder': "Confirma la nueva contraseña",
     'auth.reset.save': "Guardar",
-    'auth.reset.errorTooShort': "La contraseña debe tener al menos 6 caracteres.",
+    'auth.reset.errorTooShort': "La contraseña debe tener al menos 8 caracteres.",
     'auth.reset.errorMismatch': "Las contraseñas no coinciden.",
     'auth.reset.successTitle': "Contraseña Actualizada",
     'auth.reset.successBody': "Tu contraseña se ha actualizado. Redirigiendo al inicio de sesión…",
@@ -1567,7 +1567,10 @@ function renderLoginScreen(errorMsg) {
         ${errorMsg ? `<p style="color:var(--due);font-size:14px;text-align:center;margin:0;">${errorMsg}</p>` : ''}
       </div>
     </div>`;
-  document.getElementById('app').addEventListener('keydown', e => {
+  // Listen on the login screen element, not #app: #app is never replaced, so a
+  // listener there was added again on every render (each failed sign-in doubled
+  // the requests sent per Enter) and outlived the login screen entirely.
+  document.querySelector('#app .user-select-screen').addEventListener('keydown', e => {
     // #450: exclude the visibility toggle — Enter on a focused <button> already
     // activates it, so without this the keypress would toggle AND submit.
     if (e.key === 'Enter' && e.target.id !== 'login-password-toggle') handleLogin();
@@ -1604,7 +1607,8 @@ function renderPasswordResetScreen(errorMsg) {
         ${errorMsg ? `<p style="color:var(--due);font-size:14px;text-align:center;margin:0;">${errorMsg}</p>` : ''}
       </div>
     </div>`;
-  document.getElementById('app').addEventListener('keydown', e => {
+  // Same as the login screen: scope the listener to this screen's element.
+  document.querySelector('#app .user-select-screen').addEventListener('keydown', e => {
     if (e.key === 'Enter') handlePasswordReset();
   });
 }
@@ -1612,7 +1616,8 @@ function renderPasswordResetScreen(errorMsg) {
 async function handlePasswordReset() {
   const password = document.getElementById('reset-password').value;
   const confirm  = document.getElementById('reset-password-confirm').value;
-  if (password.length < 6) {
+  // Same minimum as Change Password (handleChangePassword), so the two screens agree.
+  if (password.length < 8) {
     renderPasswordResetScreen(t('auth.reset.errorTooShort'));
     return;
   }
@@ -1810,6 +1815,10 @@ async function loadFromSupabase() {
   // Cache members for write operations — must be set before any early return
   // so handleSaveNewPlant() always has a valid membersCache even with no plants.
   membersCache = memberRows ?? [];
+  // The member filter stores display names. Drop any that no longer match a
+  // member (after a household switch or a rename); otherwise a stale name hides
+  // every task while no pill shows as selected, and toggling can't clear it.
+  activeFilter = activeFilter.filter(name => membersCache.some(m => m.display_name === name));
 
   // Resolve current member from cache by user_id — replaces the legacy "Who are you" selector
   const meInCache = membersCache.find(m => m.user_id === currentUserId);
@@ -2358,7 +2367,9 @@ function escapeHtml(str) {
 function avatarInitial(name) {
   const m = membersCache.find(mm => mm.display_name === name);
   if (m && m.avatar_initial) return m.avatar_initial;
-  return (name ?? '?')[0].toUpperCase();
+  // name is '' for an unassigned task (owner_id null); ''[0] is undefined, which
+  // used to throw here and leave the Caring tab blank.
+  return (name?.[0] ?? '?').toUpperCase();
 }
 
 // Returns config for a task, falling back to task.customName/customIcon for custom tasks
@@ -2724,7 +2735,10 @@ async function skipTask(plantId, taskId) {
       if (task.recurrenceMonth == null || task.recurrenceDay == null) return;
       const currentDue = computeNextDue(task);
       if (!currentDue) return;
-      const newOverride = nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, addDays(currentDue, 1));
+      // Step past today as well as past the current due date: a task several
+      // years overdue would otherwise move only one year and stay overdue.
+      const skipFrom = currentDue > today ? currentDue : today;
+      const newOverride = nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, addDays(skipFrom, 1));
       const cfg = getTaskConfig(task);
       plant.careLog.unshift({
         id: uid(),
@@ -2769,7 +2783,11 @@ async function skipTask(plantId, taskId) {
         anchor = addDays(anchor, every);
       }
     }
-    const newOverride = addDays(anchor, every);
+    let newOverride = addDays(anchor, every);
+    // A manual due date far in the past would otherwise move forward only one
+    // cycle and leave the task still overdue. Keep stepping on the same lattice
+    // until the next date is after today.
+    while (newOverride <= today) newOverride = addDays(newOverride, every);
 
     const cfg = getTaskConfig(task);
     plant.careLog.unshift({
@@ -4125,8 +4143,11 @@ function renderHome() {
 
     html += '</div>';
 
-    if (plants.length > 0 && !shouldShowOnboardingBanner()
-        && localStorage.getItem(`onboarding_session6_done_${currentMemberId}`)) {
+    // With zero plants and no onboarding banner (whose CTA adds a plant), this
+    // button is the only way to add one — so show it then too. Previously a
+    // member who finished onboarding and later deleted every plant was stuck.
+    if (!shouldShowOnboardingBanner()
+        && (plants.length === 0 || localStorage.getItem(`onboarding_session6_done_${currentMemberId}`))) {
       html += `<button class="fab-add-plant" data-action="add-plant">&#43; ${t('home.addPlant')}</button>`;
     }
 
@@ -8184,7 +8205,8 @@ async function handleSaveNewTask() {
   const firstDueVal = recType === 'yearly' ? null : getSelectDate('task-due-oneoff');
 
   const selectedOwner = document.querySelector('#sheet .owner-pill.selected, #sheet .owner-option.selected');
-  const owner = selectedOwner?.dataset.owner ?? Object.keys(USERS)[0];
+  // No pill selected: the creator owns it (was hard-coded to the first USERS key, 'Matu').
+  const owner = selectedOwner?.dataset.owner ?? activeUser;
 
   const plant = getPlant(pid);
   if (!plant) return;
@@ -8292,6 +8314,11 @@ async function handleSaveNewTask() {
 // ============================================================
 
 function renderApp() {
+  // A member with no display name is on the name-capture screen. Background
+  // refreshes (45 s feed poll, foreground reload, push tap) all land here, and
+  // must not draw Home over that screen — doing so let new members into the app
+  // nameless, creating notes no one could edit.
+  if (currentMemberId && !membersCache.find(m => m.id === currentMemberId)?.display_name) return;
   if (state.view === 'home') renderHome();
   else if (state.view === 'plant') renderPlantDetail(state.plantId);
   else if (state.view === 'manage-households') renderManageHouseholds();
@@ -8405,6 +8432,7 @@ async function handleEvent(e) {
       householdId = newId;
       localStorage.setItem('active_household_id', newId);
       activeTab = 'plants';
+      activeFilter = []; // a filter chosen in one household doesn't carry to another
       showReloadIndicator();
       try {
         await loadFromSupabase();
@@ -9454,7 +9482,9 @@ async function handleEvent(e) {
         weekdays,
         recurrenceMonth: yearlyMonth,
         recurrenceDay: yearlyDay,
-        owner: selectedOwner?.dataset.owner ?? 'Matu',
+        // No pill selected means the task is unassigned: keep its current owner
+        // (often '' → owner_id null). The old 'Matu' fallback silently reassigned it.
+        owner: selectedOwner?.dataset.owner ?? getTask(pid, tid)?.owner ?? '',
       };
       // #439: only write next_due_override when yearly (anchored by month/day →
       // always clear it) or when the user actually edited the date field. If the

@@ -3,8 +3,8 @@ self.addEventListener('push', event => {
   event.waitUntil(
     self.registration.showNotification(data.title ?? 'Plant Care', {
       body:  data.body  ?? '',
-      icon:  data.icon  ?? '/icon.png',
-      badge: data.badge ?? '/icon.png',
+      icon:  data.icon  ?? '/icons/plant-care-icon-192.png',
+      badge: data.badge ?? '/icons/plant-care-icon-192.png',
       data:  data.url   ?? '/',
     })
   );

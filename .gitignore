@@ -8,3 +8,8 @@ supabase/.temp/
 .claude/settings.local.json
 test-results/
 playwright-report/
+
+# Leftovers kept out of the repo: preview screenshots, Claude worktrees, archives
+/*.png
+.claude/worktrees/
+*.tar.gz

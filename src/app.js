@@ -553,6 +553,7 @@ function renderLoginScreen(errorMsg) {
           <input class="form-input" type="password" id="login-password" placeholder="${t('auth.login.passwordPlaceholder')}" autocomplete="current-password">
           <button type="button" class="password-toggle" id="login-password-toggle" data-action="toggle-password-visibility" aria-label="${t('auth.login.showPassword')}">${EYE_SVG}</button>
         </div>
+        <p style="font-size:13px;text-align:right;margin:-4px 0 0;"><a href="#" data-action="forgot-password" style="color:#3a6b3a;">${t('auth.forgot.link')}</a></p>
         <button class="btn btn-primary" data-action="login" style="width:100%;padding:16px;font-size:16px;">${t('auth.login.signIn')}</button>
         ${errorMsg ? `<p style="color:var(--due);font-size:14px;text-align:center;margin:0;">${errorMsg}</p>` : ''}
       </div>
@@ -563,7 +564,7 @@ function renderLoginScreen(errorMsg) {
   document.querySelector('#app .user-select-screen').addEventListener('keydown', e => {
     // #450: exclude the visibility toggle — Enter on a focused <button> already
     // activates it, so without this the keypress would toggle AND submit.
-    if (e.key === 'Enter' && e.target.id !== 'login-password-toggle') handleLogin();
+    if (e.key === 'Enter' && e.target.id !== 'login-password-toggle' && !e.target.closest('[data-action="forgot-password"]')) handleLogin();
   });
   // #450: swallow the toggle's mousedown so pointer taps never pull focus off the
   // password input — the mobile keyboard stays open while the user is mid-typing.
@@ -584,6 +585,65 @@ async function handleLogin() {
     return;
   }
   await routeAfterAuth();
+}
+
+// Forgot password: a signed-out user asks Supabase to email a recovery link.
+// The link comes back as PASSWORD_RECOVERY → renderPasswordResetScreen().
+// The reply is the same whether or not an account exists, so this screen
+// never reveals which emails are registered. A reset started from
+// /oauth/consent lands on the plain app (the authorization_id is not kept).
+function renderForgotPasswordScreen(email = '', errorMsg = '') {
+  document.getElementById('app').innerHTML = `
+    <div class="user-select-screen">
+      <h2>${t('auth.forgot.title')}</h2>
+      <div class="user-select-buttons">
+        <p style="color:var(--text-muted);font-size:14px;text-align:center;line-height:1.5;margin:0;">${t('auth.forgot.body')}</p>
+        <input class="form-input" type="email" id="forgot-email" placeholder="${t('auth.login.emailPlaceholder')}" autocomplete="email" value="${escapeHtml(email)}">
+        <button class="btn btn-primary" data-action="send-reset-link" style="width:100%;padding:16px;font-size:16px;">${t('auth.forgot.send')}</button>
+        ${errorMsg ? `<p style="color:var(--due);font-size:14px;text-align:center;margin:0;">${errorMsg}</p>` : ''}
+        <p style="font-size:13px;text-align:center;margin:0;"><a href="#" data-action="forgot-password-back" style="color:#3a6b3a;">${t('auth.forgot.back')}</a></p>
+      </div>
+    </div>`;
+  const screen = document.querySelector('#app .user-select-screen');
+  screen.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.id === 'forgot-email') handleSendResetLink();
+  });
+  document.getElementById('forgot-email')?.focus();
+}
+
+let sendingResetLink = false;
+async function handleSendResetLink() {
+  if (sendingResetLink) return;
+  const email = document.getElementById('forgot-email')?.value.trim() ?? '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    renderForgotPasswordScreen(email, t('auth.forgot.errorInvalidEmail'));
+    return;
+  }
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  const btn = document.querySelector('[data-action="send-reset-link"]');
+  if (btn) { btn.disabled = true; btn.textContent = t('auth.forgot.sending'); }
+  sendingResetLink = true;
+  let error;
+  try {
+    ({ error } = await supabaseClient.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin }));
+  } catch (err) {
+    error = err;
+  } finally {
+    sendingResetLink = false;
+  }
+  if (error) {
+    const rateLimited = error.status === 429 || /rate limit|security purposes/i.test(error.message || '');
+    renderForgotPasswordScreen(email, t(rateLimited ? 'auth.forgot.errorRateLimit' : 'auth.forgot.errorGeneric'));
+    return;
+  }
+  document.getElementById('app').innerHTML = `
+    <div class="user-select-screen">
+      <h2>${t('auth.forgot.sentTitle')}</h2>
+      <div class="user-select-buttons">
+        <p style="color:var(--text-muted);font-size:15px;text-align:center;line-height:1.5;margin:0;">${t('auth.forgot.sentBody')}</p>
+        <button class="btn btn-primary" data-action="forgot-password-back" style="width:100%;padding:16px;font-size:16px;">${t('auth.forgot.back')}</button>
+      </div>
+    </div>`;
 }
 
 // ============================================================
@@ -7414,6 +7474,20 @@ async function handleEvent(e) {
 
     case 'login':
       handleLogin();
+      break;
+
+    case 'forgot-password':
+      e.preventDefault?.();
+      renderForgotPasswordScreen(document.getElementById('login-email')?.value.trim() ?? '');
+      break;
+
+    case 'send-reset-link':
+      handleSendResetLink();
+      break;
+
+    case 'forgot-password-back':
+      e.preventDefault?.();
+      renderLoginScreen();
       break;
 
     case 'oauth-approve':

@@ -24,7 +24,10 @@ import { pipeline } from 'npm:@supabase/middleware@1.0.0';
 import { withOAuthProtectedResource, withSupabase } from 'npm:@supabase/server@1.10.0';
 import { createMcpHandler, McpServer } from 'npm:@modelcontextprotocol/server@2.4.0';
 import { z } from 'npm:zod@4.6.7';
-import { addDays, computeNextDue, daysBetween, enumerateOccurrences, todayStr } from '../get-calendar-feed/logic.ts';
+import {
+  addDays, computeNextDue, daysBetween, DEFAULT_INTERVAL_DAYS, enumerateOccurrences, nextWeekdayOccurrence,
+  nextYearlyOccurrence, todayStr,
+} from '../get-calendar-feed/logic.ts';
 
 // deno-lint-ignore no-explicit-any
 type Db = any;
@@ -161,13 +164,84 @@ function dataLayer(supabase: Db, userId: string) {
     return error ? `notification not sent (${error.message})` : 'household notified';
   }
 
-  return { myHouseholds, resolveHousehold, loadHousehold, findPlant, findTask, notifyHousehold };
+  // Resolves every plant/task before anything is written, so one unclear name
+  // changes nothing. The same task named twice counts once.
+  function resolveItems(plants: Db[], tasks: Db[], items: Item[], hhName: string) {
+    const out: { p: Db; t: Db }[] = [];
+    for (const it of items) {
+      const p = findPlant(plants, it.plant, hhName);
+      const t = findTask(tasks, p, it.task);
+      if (!out.some((o) => o.t.id === t.id)) out.push({ p, t });
+    }
+    return out;
+  }
+
+  function findMember(memberName: Record<string, string>, query: string, myMemberId: string) {
+    const needle = query.trim().toLowerCase();
+    if (['me', 'myself', 'yo'].includes(needle)) return myMemberId;
+    const entries = Object.entries(memberName);
+    const exact = entries.filter(([, n]) => (n ?? '').toLowerCase() === needle);
+    const hits = exact.length ? exact : entries.filter(([, n]) => (n ?? '').toLowerCase().includes(needle));
+    if (hits.length === 1) return hits[0][0];
+    const names = entries.map(([, n]) => n).join(', ');
+    if (!hits.length) throw new Error(`No household member matching "${query}". Members: ${names}.`);
+    throw new Error(`"${query}" matches several members: ${hits.map(([, n]) => n).join(', ')}. Which one?`);
+  }
+
+  return { myHouseholds, resolveHousehold, loadHousehold, findPlant, findTask, notifyHousehold, resolveItems, findMember };
 }
 
 // ---------------------------------------------------------------- tools ---
 
 const householdArg = z.string().optional()
   .describe('Household name (or part of it) or id. Optional if the account is in only one household.');
+
+// One plant + task, as several write tools take a list of them.
+const itemsArg = z.array(z.object({
+  plant: z.string().describe('Plant name (or part of it).'),
+  task: z.string().optional().describe('Task name or type, e.g. "water" or "Fertilize". Optional if the plant has one task.'),
+})).min(1).max(30);
+type Item = { plant: string; task?: string };
+
+// "A", "A and B", "A, B and C"
+function joinNames(names: string[]): string {
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+// The due date a skip moves a task to. For a task that is due or overdue this
+// is skipTask() in src/app.js (weekday: next selected weekday after today;
+// yearly: next year's date after today; interval: the next date on the task's
+// rhythm after today). The app only offers Skip on due tasks; for one that is
+// not due yet, the upcoming date is skipped and the one after it kept.
+function dueAfterSkip(t: Db, today: string): string | null {
+  const recType = t.recurrence?.type ?? 'interval';
+  if (recType === 'one-off') return null;
+  const current = computeNextDue(t);
+  if (!current) return null;
+  if (recType === 'weekdays') {
+    const days = t.recurrence?.days ?? [];
+    if (!days.length) return null;
+    return current > today ? nextWeekdayOccurrence(days, true, current) : nextWeekdayOccurrence(days, true, today);
+  }
+  if (recType === 'yearly') {
+    if (t.recurrence?.month == null || t.recurrence?.day == null) return null;
+    const from = current > today ? current : today;
+    return nextYearlyOccurrence(t.recurrence.month, t.recurrence.day, addDays(from, 1));
+  }
+  const every = t.recurrence?.every ?? DEFAULT_INTERVAL_DAYS;
+  if (!every || every < 1) return null;
+  if (current > today) return addDays(current, every);
+  let anchor: string;
+  if (t.next_due_override) anchor = t.next_due_override;
+  else if (!t.last_done) anchor = today;
+  else {
+    anchor = t.last_done;
+    while (addDays(anchor, every) <= today) anchor = addDays(anchor, every);
+  }
+  let next = addDays(anchor, every);
+  while (next <= today) next = addDays(next, every);
+  return next;
+}
 
 function buildServer(supabase: Db, userId: string) {
   const d = dataLayer(supabase, userId);
@@ -323,27 +397,9 @@ function buildServer(supabase: Db, userId: string) {
     };
   }));
 
-  server.registerTool('mark_task_done', {
-    title: 'Mark a task done',
-    description:
-      'Marks a care task done today as the signed-in person, exactly like the ✓ in the app: updates the task, ' +
-      'adds a care log entry and notifies the rest of the household. Use only when the user says they did it. ' +
-      'Refuses if the task was already marked done today (use undo_task_done to reverse a mistake).',
-    inputSchema: z.object({
-      household: householdArg,
-      plant: z.string().describe('Plant name (or part of it).'),
-      task: z.string().optional().describe('Task name or type, e.g. "water" or "Fertilize". Optional if the plant has one task.'),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-  }, tool(async ({ household, plant, task }: { household?: string; plant: string; task?: string }) => {
-    const hh = await d.resolveHousehold(household);
-    const { plants, tasks } = await d.loadHousehold(hh.id);
-    const p = d.findPlant(plants, plant, hh.name);
-    const t = d.findTask(tasks, p, task);
-    const today = todayStr();
-    if (t.last_done === today) throw new Error(`${t.name} on ${p.name} is already marked done today. Nothing changed.`);
-
-    // Same capture as saveTaskCompletion() in src/app.js.
+  // Marks one task done today, like saveTaskCompletion() in src/app.js.
+  // Throws (with nothing left changed) if a write fails.
+  async function completeTask(hh: Db, p: Db, t: Db, today: string) {
     const recType = t.recurrence?.type ?? 'interval';
     const preDueDate = recType !== 'one-off' ? computeNextDue(t) : null;
     const taskType = t.type ?? 'custom';
@@ -378,12 +434,8 @@ function buildServer(supabase: Db, userId: string) {
         }).eq('id', t.id);
       }
       if (!logRes.error && logRes.data?.id) await supabase.from('care_log').delete().eq('id', logRes.data.id);
-      throw new Error(`Could not save: ${(taskRes.error ?? logRes.error)?.message ?? 'task not updated'}. Nothing changed.`);
+      throw new Error(`could not save (${(taskRes.error ?? logRes.error)?.message ?? 'task not updated'})`);
     }
-
-    const notification = await d.notifyHousehold({
-      household_id: hh.id, event_type: 'task_done', plant_name: p.name, task_name: t.name, task_type: taskType,
-    });
 
     const next = computeNextDue({ ...t, last_done: today, next_due_override: null });
     let schedule_note: string | null = null;
@@ -396,49 +448,227 @@ function buildServer(supabase: Db, userId: string) {
           'In the app you would be offered to shift the schedule; that is not available here, so the schedule is unchanged.';
       }
     }
-    return { done: `${t.name} on ${p.name}`, by: hh.myName, date: today, next_due: next, notification, schedule_note };
+    return { taskType, next, schedule_note };
+  }
+
+  server.registerTool('mark_task_done', {
+    title: 'Mark tasks done',
+    description:
+      'Marks one or more care tasks done today as the signed-in person, exactly like the ✓ in the app: updates each task, ' +
+      'adds a care log entry and notifies the rest of the household (one notification per kind of care, e.g. ' +
+      '"Matu watered Mandarino and Limeqwat"). Pass every task the user says they did in one call. Use only when the user ' +
+      'says they did it. All names are checked first: if one is unclear, nothing is marked. A task already done today is ' +
+      'left as it is and reported (use undo_task_done to reverse a mistake).',
+    inputSchema: z.object({
+      household: householdArg,
+      items: itemsArg.describe('The tasks that were done, e.g. [{"plant":"Mandarino"},{"plant":"Limeqwat","task":"water"}].'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  }, tool(async ({ household, items }: { household?: string; items: Item[] }) => {
+    const hh = await d.resolveHousehold(household);
+    const { plants, tasks } = await d.loadHousehold(hh.id);
+    const picked = d.resolveItems(plants, tasks, items, hh.name);
+    const today = todayStr();
+
+    const results: Db[] = [];
+    const doneByType: Record<string, string[]> = {};
+    for (const { p, t } of picked) {
+      const label = `${t.name} on ${p.name}`;
+      if (t.last_done === today) { results.push({ task: label, result: 'already done today — unchanged' }); continue; }
+      try {
+        const r = await completeTask(hh, p, t, today);
+        (doneByType[r.taskType] ??= []).push(p.name);
+        results.push({ task: label, result: 'done', next_due: r.next, ...(r.schedule_note ? { schedule_note: r.schedule_note } : {}) });
+      } catch (e) {
+        results.push({ task: label, result: `NOT done: ${(e as Error).message}` });
+      }
+    }
+
+    const notifications: string[] = [];
+    for (const [taskType, plantNames] of Object.entries(doneByType)) {
+      const sameTask = picked.find(({ t }) => (t.type ?? 'custom') === taskType)!.t.name;
+      notifications.push(await d.notifyHousehold({
+        household_id: hh.id, event_type: 'task_done', plant_name: joinNames(plantNames), task_name: sameTask, task_type: taskType,
+      }));
+    }
+    return { by: hh.myName, date: today, results, notification: notifications.length ? [...new Set(notifications)].join('; ') : 'none (nothing marked)' };
   }));
 
   server.registerTool('undo_task_done', {
-    title: 'Undo marking a task done',
+    title: 'Undo marking tasks done',
     description:
-      'Reverses a task marked done today, like the Undo in the app: restores the previous schedule and removes ' +
-      "today's care log entry. Only works on the day it was marked done.",
+      'Reverses one or more tasks marked done today, like the Undo in the app: restores the previous schedule and removes ' +
+      "today's care log entry. Only works on the day they were marked done.",
     inputSchema: z.object({
       household: householdArg,
-      plant: z.string().describe('Plant name (or part of it).'),
-      task: z.string().optional().describe('Task name or type. Optional if the plant has one task.'),
+      items: itemsArg.describe('The tasks to undo.'),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
-  }, tool(async ({ household, plant, task }: { household?: string; plant: string; task?: string }) => {
+  }, tool(async ({ household, items }: { household?: string; items: Item[] }) => {
     const hh = await d.resolveHousehold(household);
     const { plants, tasks } = await d.loadHousehold(hh.id);
-    const p = d.findPlant(plants, plant, hh.name);
-    const t = d.findTask(tasks, p, task);
+    const picked = d.resolveItems(plants, tasks, items, hh.name);
     const today = todayStr();
-    if (t.last_done !== today) throw new Error(`${t.name} on ${p.name} was not marked done today, so there is nothing to undo.`);
-    const rows: Db[] = await q(supabase.from('care_log').select('id')
-      .eq('task_id', t.id).eq('date', today).neq('task_type', 'skipped')
-      .order('created_at', { ascending: false }).limit(1));
 
-    // Same restore as undoMarkTaskDone() in src/app.js.
-    const restore: Record<string, unknown> = {
-      last_done: t.pre_completion_last_done ?? null,
-      next_due_override: t.pre_completion_next_due_override ?? null,
-      pre_completion_last_done: null,
-      pre_completion_next_due_override: null,
-      pre_completion_recurrence: null,
-    };
-    if (t.pre_completion_recurrence) restore.recurrence = t.pre_completion_recurrence;
-    await q(supabase.from('tasks').update(restore).eq('id', t.id).select('id'));
-    if (rows[0]) await q(supabase.from('care_log').delete().eq('id', rows[0].id).select('id'));
+    const results: Db[] = [];
+    for (const { p, t } of picked) {
+      const label = `${t.name} on ${p.name}`;
+      if (t.last_done !== today) { results.push({ task: label, result: 'not marked done today — nothing to undo' }); continue; }
+      try {
+        const rows: Db[] = await q(supabase.from('care_log').select('id')
+          .eq('task_id', t.id).eq('date', today).neq('task_type', 'skipped')
+          .order('created_at', { ascending: false }).limit(1));
+        // Same restore as undoMarkTaskDone() in src/app.js.
+        const restore: Record<string, unknown> = {
+          last_done: t.pre_completion_last_done ?? null,
+          next_due_override: t.pre_completion_next_due_override ?? null,
+          pre_completion_last_done: null,
+          pre_completion_next_due_override: null,
+          pre_completion_recurrence: null,
+        };
+        if (t.pre_completion_recurrence) restore.recurrence = t.pre_completion_recurrence;
+        await q(supabase.from('tasks').update(restore).eq('id', t.id).select('id'));
+        if (rows[0]) await q(supabase.from('care_log').delete().eq('id', rows[0].id).select('id'));
+        results.push({ task: label, result: 'undone', next_due: computeNextDue({ ...t, ...restore }) });
+      } catch (e) {
+        results.push({ task: label, result: `NOT undone: ${(e as Error).message}` });
+      }
+    }
+    return { results };
+  }));
 
-    return {
-      undone: `${t.name} on ${p.name}`,
-      last_done_now: restore.last_done,
-      next_due: computeNextDue({ ...t, ...restore }),
-      care_log_entry_removed: !!rows[0],
-    };
+  server.registerTool('skip_task', {
+    title: 'Skip tasks',
+    description:
+      'Skips the current occurrence of one or more repeating tasks, like Skip in the app (e.g. "it rained, skip watering"): ' +
+      'logs a "skipped" entry in the care log and moves each task to its next date on its usual rhythm. ' +
+      'No notification is sent. One-off tasks cannot be skipped. To move a task to a specific day instead, use postpone_task. ' +
+      'To reverse a skip, use postpone_task with the `was_due` date it reports (the "skipped" log entry stays).',
+    inputSchema: z.object({
+      household: householdArg,
+      items: itemsArg.describe('The tasks to skip.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  }, tool(async ({ household, items }: { household?: string; items: Item[] }) => {
+    const hh = await d.resolveHousehold(household);
+    const { plants, tasks } = await d.loadHousehold(hh.id);
+    const picked = d.resolveItems(plants, tasks, items, hh.name);
+    const today = todayStr();
+
+    const results: Db[] = [];
+    for (const { p, t } of picked) {
+      const label = `${t.name} on ${p.name}`;
+      const newDue = dueAfterSkip(t, today);
+      if (!newDue) { results.push({ task: label, result: 'NOT skipped: one-off tasks (and tasks with no schedule) cannot be skipped' }); continue; }
+      try {
+        // Same writes as skipTask() in src/app.js: the new date, then the log entry.
+        await q(supabase.from('tasks').update({ next_due_override: newDue }).eq('id', t.id).select('id'));
+        await q(supabase.from('care_log').insert({
+          plant_id: p.id, task_id: t.id, household_member_id: hh.myMemberId,
+          task_name: t.name, task_type: 'skipped', date: today,
+        }).select('id').single());
+        results.push({ task: label, result: 'skipped', was_due: computeNextDue(t), next_due: newDue });
+      } catch (e) {
+        results.push({ task: label, result: `NOT skipped: ${(e as Error).message}` });
+      }
+    }
+    return { by: hh.myName, results };
+  }));
+
+  server.registerTool('postpone_task', {
+    title: 'Move tasks to another day',
+    description:
+      'Sets the next due date of one or more tasks, like changing the due date in Edit Task in the app ' +
+      '(e.g. "I\'ll water the Mandarino tomorrow"). Give either `date` (YYYY-MM-DD) or `days_from_today`. ' +
+      'The task\'s rhythm continues from when it is next marked done. Weekly tasks move to the first of their weekdays ' +
+      'on or after the date. Yearly tasks keep their date: change it in the app. Nothing is logged and no notification is sent. ' +
+      'Can also bring a task forward.',
+    inputSchema: z.object({
+      household: householdArg,
+      items: itemsArg.describe('The tasks to move.'),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('New due date, YYYY-MM-DD.'),
+      days_from_today: z.number().int().min(0).max(365).optional().describe('New due date as days from today (1 = tomorrow).'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+  }, tool(async ({ household, items, date, days_from_today }: { household?: string; items: Item[]; date?: string; days_from_today?: number }) => {
+    if ((date == null) === (days_from_today == null)) throw new Error('Give either date or days_from_today (one of them).');
+    const today = todayStr();
+    const target = date ?? addDays(today, days_from_today!);
+    if (target < today) throw new Error(`${target} is in the past (today is ${today}). Choose today or a later date.`);
+    const hh = await d.resolveHousehold(household);
+    const { plants, tasks } = await d.loadHousehold(hh.id);
+    const picked = d.resolveItems(plants, tasks, items, hh.name);
+
+    const results: Db[] = [];
+    for (const { p, t } of picked) {
+      const label = `${t.name} on ${p.name}`;
+      if ((t.recurrence?.type ?? 'interval') === 'yearly') { results.push({ task: label, result: 'NOT moved: yearly tasks keep their date; change it in the app' }); continue; }
+      try {
+        const was = computeNextDue(t);
+        await q(supabase.from('tasks').update({ next_due_override: target }).eq('id', t.id).select('id'));
+        results.push({ task: label, result: 'moved', was_due: was, next_due: computeNextDue({ ...t, next_due_override: target }) });
+      } catch (e) {
+        results.push({ task: label, result: `NOT moved: ${(e as Error).message}` });
+      }
+    }
+    return { today, results };
+  }));
+
+  server.registerTool('reassign_tasks', {
+    title: 'Hand tasks to someone else',
+    description:
+      'Changes who is responsible for tasks, like choosing the owner in Edit Task in the app (e.g. "I\'m away until Sunday, ' +
+      'give my tasks to Vale"). Choose the tasks with `items`, or all tasks of one person with `from_owner`. The new owner ' +
+      'gets one notification (not when giving tasks to yourself). The change stays until changed back: the result lists ' +
+      'each task and its previous owner, so to hand them back later pass those same tasks as `items`, not from_owner ' +
+      '(which would also move the other person\'s own tasks).',
+    inputSchema: z.object({
+      household: householdArg,
+      to: z.string().describe('Who takes the tasks: a member\'s display name, or "me".'),
+      items: itemsArg.optional().describe('The tasks to hand over.'),
+      from_owner: z.string().optional().describe('Hand over every task this person owns (display name, or "me").'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+  }, tool(async ({ household, to, items, from_owner }: { household?: string; to: string; items?: Item[]; from_owner?: string }) => {
+    if ((items == null) === (from_owner == null)) throw new Error('Give either items or from_owner (one of them).');
+    const hh = await d.resolveHousehold(household);
+    const { plants, tasks, memberName, plantById } = await d.loadHousehold(hh.id);
+    const toId = d.findMember(memberName, to, hh.myMemberId);
+    let picked: { p: Db; t: Db }[];
+    if (items) picked = d.resolveItems(plants, tasks, items, hh.name);
+    else {
+      const fromId = d.findMember(memberName, from_owner!, hh.myMemberId);
+      picked = tasks.filter((t) => t.owner_id === fromId).map((t) => ({ p: plantById[t.plant_id], t }));
+      if (!picked.length) return { to: memberName[toId], results: [], note: `${memberName[fromId]} has no tasks.` };
+    }
+
+    const results: Db[] = [];
+    const moved: { p: Db; t: Db }[] = [];
+    for (const { p, t } of picked) {
+      const label = `${t.name} on ${p.name}`;
+      const previous = memberName[t.owner_id] ?? null;
+      if (t.owner_id === toId) { results.push({ task: label, result: `already ${memberName[toId]}'s — unchanged` }); continue; }
+      try {
+        await q(supabase.from('tasks').update({ owner_id: toId }).eq('id', t.id).select('id'));
+        moved.push({ p, t });
+        results.push({ task: label, result: 'reassigned', previous_owner: previous, now: memberName[toId] });
+      } catch (e) {
+        results.push({ task: label, result: `NOT reassigned: ${(e as Error).message}` });
+      }
+    }
+
+    // The app sends the new owner one push per task; here one push covers them all.
+    let notification = 'none';
+    if (moved.length && toId !== hh.myMemberId) {
+      const names = [...new Set(moved.map(({ t }) => t.name))];
+      notification = await d.notifyHousehold({
+        household_id: hh.id, event_type: 'task_reassigned', recipient_member_id: toId,
+        task_name: names.length === 1 ? names[0] : `${moved.length} tasks`,
+        plant_name: joinNames([...new Set(moved.map(({ p }) => p.name))]),
+      });
+      if (notification === 'household notified') notification = `${memberName[toId]} notified`;
+    }
+    return { by: hh.myName, to: memberName[toId], results, notification };
   }));
 
   server.registerTool('add_note', {

@@ -397,3 +397,9 @@ s3_secret_key = "env(S3_SECRET_KEY)"
 
 [functions.get-calendar-feed]
 verify_jwt = false
+
+# Remote MCP server (Claude connector). The gateway must let the
+# unauthenticated OAuth discovery request through; the function verifies user
+# tokens itself (withSupabase({ auth: 'user' }) against the project JWKS).
+[functions.mcp]
+verify_jwt = false

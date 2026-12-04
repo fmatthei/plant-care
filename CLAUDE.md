@@ -54,6 +54,8 @@ src/i18n.js         # English/Spanish text (TRANSLATIONS), t(), tn(), displayLoc
 src/constants.js    # TASK_CONFIG, care icons, timings, VAPID key
 src/devtools.js     # admin-only dev tools; imports what it needs from app.js
                     #   (app.js exports those names — keep them exported)
+src/photoZoom.js    # touch gestures for photos (pinch/pan/double-tap/swipe),
+                    #   used by the photo page and fullscreen photo; pure DOM
 src/style.css       # ACTIVE styles
 supabase/functions/<name>/index.ts   # Edge Functions (no _shared/)
 supabase/functions/get-calendar-feed/logic.ts   # the feed's date/ICS helpers (tested)

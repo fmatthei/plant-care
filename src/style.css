@@ -4014,6 +4014,8 @@ body.menu-open {
   position: relative;
   flex-shrink: 0;
   height: 320px;
+  /* Page scrolls vertically; pinch and sideways swipes go to photoZoom.js */
+  touch-action: pan-y;
 }
 
 .photo-fullscreen-photo-card img {
@@ -4157,6 +4159,9 @@ body.photo-overlay-open {
   max-width: none;
   margin: 0;
   background: #000;
+  overflow: hidden;
+  /* All gestures are handled by photoZoom.js */
+  touch-action: none;
 }
 .photo-fullscreen-overlay.is-zoomed .photo-fullscreen-close {
   position: absolute;

@@ -17,6 +17,7 @@ import {
   attachDevToolsTrigger, showDevToolsConfirm, runDevSeed,
   showOnboardingResetConfirm, runOnboardingReset,
 } from './devtools.js';
+import { attachPhotoGestures } from './photoZoom.js';
 
 // Snapshot the hash before createClient() processes and clears it.
 const initialHash = window.location.hash;
@@ -6277,7 +6278,7 @@ function renderAddNoteSheet(plantId) {
   openSheet(`
     <div class="sheet-title">${t('notes.addNote.title')}</div>
     <div id="add-note-body">${renderAddNoteBody()}</div>
-    <input type="file" id="add-note-file-input" accept="image/*" capture="environment" hidden />
+    <input type="file" id="add-note-file-input" accept="image/*" hidden />
   `);
   applyAdaptivePhotoSizing();
 
@@ -6577,28 +6578,9 @@ function openPhotoFullscreen(url, noteId = null, plantId = null, bare = false) {
     if (idx >= 0) currentIndex = idx;
   }
 
-  // Bare-image mode (no note resolved) — preserved untouched.
+  // Bare-image mode (no note resolved): full-screen photo only.
   if (!matchingNote) {
-    const div = document.createElement('div');
-    div.className = 'photo-fullscreen-overlay is-zoomed';
-    div.innerHTML = `
-      <button type="button" class="photo-fullscreen-close" aria-label="${t('photos.aria.close')}">&times;</button>
-      <div class="photo-fullscreen-photo-area">
-        <img loading="lazy" src="${escapeHtml(url)}" alt="" />
-      </div>
-    `;
-    const close = () => {
-      div.remove();
-      document.body.classList.remove('photo-overlay-open');
-      document.removeEventListener('keydown', onKey);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); close(); }
-    };
-    div.querySelector('.photo-fullscreen-close')?.addEventListener('click', close);
-    document.addEventListener('keydown', onKey);
-    document.body.appendChild(div);
-    document.body.classList.add('photo-overlay-open');
+    openPhotoZoomOverlay([url], 0);
     return;
   }
 
@@ -6720,10 +6702,31 @@ function openPhotoFullscreen(url, noteId = null, plantId = null, bare = false) {
     });
   });
 
+  // Pinch zooms inside the card and springs back on release; a sideways
+  // swipe changes photo.
+  const goTo = (i) => {
+    if (i < 0 || i >= photoSequence.length || i === currentIndex) return false;
+    currentIndex = i;
+    renderCurrent();
+    return true;
+  };
+  if (imgEl && photoCard) {
+    attachPhotoGestures(imgEl, {
+      surface: photoCard,
+      springBack: true,
+      ignoreSelector: 'button, .photo-fullscreen-zoom-icon',
+      onSwipe: (dir) => goTo(currentIndex + dir),
+    });
+  }
+
   const zoomIconEl = div.querySelector('.photo-fullscreen-zoom-icon');
   zoomIconEl?.addEventListener('click', () => {
-    const currentUrl = photoSequence[currentIndex]?.photoUrl ?? url;
-    openPhotoFullscreen(currentUrl, null, null, true);
+    if (photoSequence.length === 0) {
+      openPhotoZoomOverlay([url], 0);
+      return;
+    }
+    // Fullscreen shows the same photos; where you end up is kept on close.
+    openPhotoZoomOverlay(photoSequence.map(n => n.photoUrl), currentIndex, goTo);
   });
 
   document.addEventListener('keydown', onKey);
@@ -6731,6 +6734,56 @@ function openPhotoFullscreen(url, noteId = null, plantId = null, bare = false) {
   document.body.classList.add('photo-overlay-open');
 
   renderCurrent();
+}
+
+// Full-screen photo on black: pinch/double-tap to zoom, drag to look around,
+// swipe sideways for the next photo, swipe down (or X / Esc) to close.
+function openPhotoZoomOverlay(urls, startIndex = 0, onIndexChange = null) {
+  if (!urls?.length) return;
+  let index = Math.min(Math.max(0, startIndex), urls.length - 1);
+
+  const div = document.createElement('div');
+  div.className = 'photo-fullscreen-overlay is-zoomed';
+  div.innerHTML = `
+    <button type="button" class="photo-fullscreen-close" aria-label="${t('photos.aria.close')}">&times;</button>
+    <div class="photo-fullscreen-photo-area">
+      <img src="${escapeHtml(urls[index])}" alt="" />
+    </div>
+  `;
+  const imgEl = div.querySelector('.photo-fullscreen-photo-area > img');
+
+  const close = () => {
+    div.remove();
+    document.body.classList.remove('photo-overlay-open');
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const show = (i) => {
+    if (i < 0 || i >= urls.length || i === index) return false;
+    index = i;
+    gestures.reset(false);
+    imgEl.src = urls[index];
+    onIndexChange?.(index);
+    return true;
+  };
+  // Capture phase + stopPropagation so Esc closes only this layer, not the
+  // photo page underneath.
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'ArrowRight') { e.stopPropagation(); show(index + 1); }
+    else if (e.key === 'ArrowLeft') { e.stopPropagation(); show(index - 1); }
+  };
+
+  const gestures = attachPhotoGestures(imgEl, {
+    surface: div,
+    doubleTap: true,
+    onSwipe: urls.length > 1 ? (dir) => show(index + dir) : null,
+    onSwipeDown: close,
+  });
+
+  div.querySelector('.photo-fullscreen-close')?.addEventListener('click', close);
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(div);
+  document.body.classList.add('photo-overlay-open');
 }
 
 function renderPhotoCapSheet(plantId) {
@@ -6939,7 +6992,7 @@ function renderEditNoteSheet(plantId, noteId) {
     </div>
 
     <div id="edit-note-photo-area" style="padding:4px 16px 8px;">${renderEditNotePhotoSection(note, null, null)}</div>
-    <input type="file" id="edit-note-file-input" accept="image/*" capture="environment" hidden />
+    <input type="file" id="edit-note-file-input" accept="image/*" hidden />
 
     <div class="task-delete-section" style="padding:4px 16px 6px;">
       <button class="task-delete-link" data-action="sheet-delete-note" data-plant="${escapeHtml(plantId)}" data-note="${escapeHtml(noteId)}" style="font-size:13px;">${t('notes.deleteNote')}</button>

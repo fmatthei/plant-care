@@ -241,8 +241,9 @@ export const TRANSLATIONS = {
     // structure stays untouched. Pill labels are their own keys (iOS UI names).
     'install.takeover.title':           "Install Plant Care",
     'install.takeover.lead':            "Add it to your Home Screen to get started.",
-    'install.steps.tapShare':           "Tap the {share} button in the bottom toolbar. If you don't see it, tap {more} first.",
+    'install.steps.tapShare':           "Tap the {share} button in the bottom toolbar. If you don't see it, tap {more} first. If you see neither, look under {menu} in the address bar.",
     'install.steps.shareLabel':         "Share",
+    'install.steps.menuLabel':          "Page menu",
     'install.steps.viewMore':           "Tap {label}",
     'install.steps.viewMoreLabel':      "View More",
     'install.steps.addToHome':          "Scroll down to {label}",
@@ -834,8 +835,9 @@ export const TRANSLATIONS = {
     // install
     'install.takeover.title': "Instala Plant Care",
     'install.takeover.lead': "Agrégala a tu pantalla de inicio para empezar.",
-    'install.steps.tapShare': "Presiona el botón {share} en la barra inferior. Si no lo ves, presiona {more} primero.",
+    'install.steps.tapShare': "Presiona el botón {share} en la barra inferior. Si no lo ves, presiona {more} primero. Si no ves ninguno, búscalo en {menu} en la barra de direcciones.",
     'install.steps.shareLabel': "Compartir",
+    'install.steps.menuLabel': "Menú de la página",
     'install.steps.viewMore': "Presiona {label}",
     'install.steps.viewMoreLabel': "Ver Más",
     'install.steps.addToHome': "Desplázate hasta {label}",

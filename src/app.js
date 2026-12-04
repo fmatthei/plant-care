@@ -2,7 +2,7 @@
 
 import { createClient } from '@supabase/supabase-js';
 import {
-  todayStr, daysBetween, addDays, nextWeekdayOccurrence, nextYearlyOccurrence,
+  todayStr, daysBetween, addDays, nextWeekdayOccurrence, nextYearlyOccurrence, dueAfterSkip,
   computeNextDue, taskOccursOnDate, getMondayOfWeek, getSundayOfWeek,
 } from './dates.js';
 import {
@@ -18,6 +18,7 @@ import {
   showOnboardingResetConfirm, runOnboardingReset,
 } from './devtools.js';
 import { attachPhotoGestures } from './photoZoom.js';
+import { attachSwipeRows, slideOff, springBack, nudgeRow, isSwiping, whenIdle } from './swipeRows.js';
 
 // Snapshot the hash before createClient() processes and clears it.
 const initialHash = window.location.hash;
@@ -1324,7 +1325,7 @@ async function runLiveRefresh() {
   if (lastSyncedAt === null || showingSavedData || !householdId) return;
   // Never reload under the user's hands: wait while something is being saved,
   // a sheet or the menu is open, or the app is in the background.
-  if (liveRefreshRunning || isSaving || pendingCompletions.size > 0 ||
+  if (liveRefreshRunning || isSaving || pendingCompletions.size > 0 || isSwiping() ||
       document.visibilityState !== 'visible' ||
       document.getElementById('sheet')?.classList.contains('active') ||
       document.body.classList.contains('menu-open')) {
@@ -1823,122 +1824,24 @@ async function undoMarkTaskDone(plantId, taskId) {
   ]);
 }
 
+// Skips the task's current occurrence (see dueAfterSkip) and logs a "skipped"
+// entry. Returns what undoSkipTask() needs to put it back, or null if nothing
+// was skipped.
 async function skipTask(plantId, taskId) {
-  if (isSaving) return;
+  if (isSaving) return null;
   isSaving = true;
   try {
     const plant = getPlant(plantId);
     const task  = plant?.tasks.find(t => t.id === taskId);
-    if (!task) return;
-    if ((task.recurrenceType ?? 'interval') === 'one-off') return;
+    if (!task) return null;
 
     const today = todayStr();
-
-    // Weekday tasks have no frequencyDays — skip to the next selected weekday
-    // strictly after today. Mirrors the interval pattern below.
-    if ((task.recurrenceType ?? task.recurrence?.type) === 'weekdays') {
-      const newOverride = nextWeekdayOccurrence(task.weekdays, true);
-      const cfg = getTaskConfig(task);
-      plant.careLog.unshift({
-        id: uid(),
-        date: today,
-        createdAt: new Date().toISOString(),
-        author: activeUser, memberId: currentMemberId,
-        taskId: task.id,
-        taskName: cfg.name,
-        taskType: 'skipped',
-      });
-      trimCareLog(plant);
-
-      // A failed save reverts and reports itself; drop the skip entry too.
-      if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
-        plant.careLog.shift();
-        return;
-      }
-
-      await supabaseClient
-        .from('care_log')
-        .insert({
-          plant_id:            plantId,
-          task_id:             taskId,
-          household_member_id: currentMemberId,
-          task_name:           cfg.name,
-          task_type:           'skipped',
-          date:                today,
-        });
-
-      await loadActivityFeed();
-      return;
-    }
-
-    // Yearly tasks skip to next year's occurrence: step strictly past the date
-    // the task is currently sitting on (computeNextDue), so a skip never returns
-    // the same date. Feb 29 → Mar 1 fallback comes from nextYearlyOccurrence.
-    // Writes next_due_override the same way the interval branch does.
-    if ((task.recurrenceType ?? task.recurrence?.type) === 'yearly') {
-      if (task.recurrenceMonth == null || task.recurrenceDay == null) return;
-      const currentDue = computeNextDue(task);
-      if (!currentDue) return;
-      // Step past today as well as past the current due date: a task several
-      // years overdue would otherwise move only one year and stay overdue.
-      const skipFrom = currentDue > today ? currentDue : today;
-      const newOverride = nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, addDays(skipFrom, 1));
-      const cfg = getTaskConfig(task);
-      plant.careLog.unshift({
-        id: uid(),
-        date: today,
-        createdAt: new Date().toISOString(),
-        author: activeUser, memberId: currentMemberId,
-        taskId: task.id,
-        taskName: cfg.name,
-        taskType: 'skipped',
-      });
-      trimCareLog(plant);
-
-      // A failed save reverts and reports itself; drop the skip entry too.
-      if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
-        plant.careLog.shift();
-        return;
-      }
-
-      await supabaseClient
-        .from('care_log')
-        .insert({
-          plant_id:            plantId,
-          task_id:             taskId,
-          household_member_id: currentMemberId,
-          task_name:           cfg.name,
-          task_type:           'skipped',
-          date:                today,
-        });
-
-      await loadActivityFeed();
-      return;
-    }
-
-    const every = task.frequencyDays;
-    if (!every || every < 1) return;
-
-    // Anchor = most recent due date ≤ today.
-    let anchor;
-    if (task.nextDueOverride) {
-      anchor = task.nextDueOverride;
-    } else if (!task.lastDone) {
-      anchor = today;
-    } else {
-      anchor = task.lastDone;
-      while (addDays(anchor, every) <= today) {
-        anchor = addDays(anchor, every);
-      }
-    }
-    let newOverride = addDays(anchor, every);
-    // A manual due date far in the past would otherwise move forward only one
-    // cycle and leave the task still overdue. Keep stepping on the same lattice
-    // until the next date is after today.
-    while (newOverride <= today) newOverride = addDays(newOverride, every);
+    const newOverride = dueAfterSkip(task, today);
+    if (!newOverride) return null;
+    const prevOverride = task.nextDueOverride ?? null;
 
     const cfg = getTaskConfig(task);
-    plant.careLog.unshift({
+    const entry = {
       id: uid(),
       date: today,
       createdAt: new Date().toISOString(),
@@ -1946,16 +1849,18 @@ async function skipTask(plantId, taskId) {
       taskId: task.id,
       taskName: cfg.name,
       taskType: 'skipped',
-    });
+    };
+    plant.careLog.unshift(entry);
     trimCareLog(plant);
 
     // A failed save reverts and reports itself; drop the skip entry too.
     if (!(await updateTask(plantId, taskId, { nextDueOverride: newOverride }))) {
-      plant.careLog.shift();
-      return;
+      const i = plant.careLog.indexOf(entry);
+      if (i !== -1) plant.careLog.splice(i, 1);
+      return null;
     }
 
-    await supabaseClient
+    const { data, error } = await supabaseClient
       .from('care_log')
       .insert({
         plant_id:            plantId,
@@ -1965,19 +1870,40 @@ async function skipTask(plantId, taskId) {
         task_type:           'skipped',
         date:                today,
       })
-      .then(({ error }) => {
-        if (error) { console.error('skipTask care_log insert error:', error); return; }
-        posthog.capture('task_skipped', {
-          plant_id:  plantId,
-          task_type: task.type,
-          task_name: task.name,
-        });
+      .select('id')
+      .single();
+    if (error) {
+      console.error('skipTask care_log insert error:', error);
+    } else {
+      entry.id = data.id;
+      posthog.capture('task_skipped', {
+        plant_id:  plantId,
+        task_type: task.type,
+        task_name: task.name,
       });
+    }
 
     loadActivityFeed();
+    return { prevOverride, entryId: entry.id, careLogId: data?.id ?? null };
   } finally {
     isSaving = false;
   }
+}
+
+// Undo for a skip: the task's due date goes back to what it was and the
+// "skipped" entry is removed. Memory changes at once; the saves follow.
+async function undoSkipTask(plantId, taskId, { prevOverride, entryId, careLogId }) {
+  const plant = getPlant(plantId);
+  if (!plant) return;
+  const i = plant.careLog.findIndex(e => e.id === entryId || (careLogId && e.id === careLogId));
+  if (i !== -1) plant.careLog.splice(i, 1);
+  const saved = updateTask(plantId, taskId, { nextDueOverride: prevOverride });
+  if (careLogId) {
+    const { error } = await supabaseClient.from('care_log').delete().eq('id', careLogId);
+    if (error) console.error('undoSkipTask care_log delete error:', error);
+  }
+  await saved;
+  loadActivityFeed();
 }
 
 // Applies `updates` to the task in memory, then saves them. Returns true on
@@ -2618,6 +2544,20 @@ function showFieldError(fieldEl, message) {
   if (fieldEl.matches?.('input, textarea, select')) fieldEl.focus();
 }
 
+// Skips waiting for a possible Undo from their toast, by task id.
+const pendingSkipUndos = new Map();
+
+function showUndoSkipToast(plantId, taskId, skip) {
+  const task = getTask(plantId, taskId);
+  const taskName = getTaskConfig(task)?.name ?? task?.name ?? '';
+  const plantName = getPlant(plantId)?.name ?? '';
+  pendingSkipUndos.set(taskId, skip);
+  showToast(
+    `&#9197; ${t('caring.toast.skipped', { task: escapeHtml(taskName), plant: escapeHtml(plantName) })} &middot; <span class="toast-link">${t('menu.toast.undo')}</span>`,
+    { interactive: true, duration: 4000, data: { action: 'caring-undo-skip', plant: plantId, task: taskId } }
+  );
+}
+
 function showUndoDoneToast(plantId, taskId, taskName, plantName) {
   showToast(
     `&#10003; ${escapeHtml(taskName)} &middot; ${escapeHtml(plantName)} &middot; <span class="toast-link">${t('menu.toast.undo')}</span>`,
@@ -2912,7 +2852,7 @@ function renderHomeDueToday() {
       : `<span style="color:#b07a2a;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(plant.name)} · ${t('status.home.dueToday')}</span>`);
     const rowAction = overdue ? 'caring-overdue-row-tap' : 'caring-open-edit-task';
 
-    html += `<div class="activity-row home-due-today-row attention-row ${urgencyRowCls}" data-action="${rowAction}" data-plant="${plant.id}" data-task="${task.id}">
+    html += `<div class="activity-row home-due-today-row attention-row swipe-row ${urgencyRowCls}" data-action="${rowAction}" data-plant="${plant.id}" data-task="${task.id}">
       ${plant.photoUrl
         ? plantIconImgHtml(plant.photoUrl, 26, '8px')
         : `<span style="width:26px;height:26px;border-radius:8px;background:#eef2ee;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:16px;line-height:1;">${escapeHtml(plant.emoji)}</span>`}
@@ -3263,6 +3203,9 @@ function renderCalendarCard() {
 }
 
 function renderHome() {
+  // A finger is on a Caring row: redraw once it lifts, or the row would be
+  // replaced under the finger (see swipeRows.js).
+  if (isSwiping()) { whenIdle(renderApp); return; }
   if (document.querySelector('.onboarding-complete-overlay')) return;
 
   let html = `
@@ -3446,6 +3389,8 @@ function renderHome() {
 
   if (showCoachMark) {
     setTimeout(() => renderCoachMark(), 50);
+  } else if (activeTab === 'schedule') {
+    maybeShowSwipeHint();
   }
 }
 
@@ -3625,7 +3570,7 @@ function renderSchedule() {
         const ownerInitial = avatarInitial(task.owner);
         html += `<div class="upcoming-row" data-action="caring-open-edit-task" data-plant="${plant.id}" data-task="${task.id}">
           ${dateColHtml()}
-          <div class="upcoming-card">
+          <div class="upcoming-card swipe-row" data-plant="${plant.id}" data-task="${task.id}" data-date="${dateStr}">
             ${plant.photoUrl
               ? plantIconImgHtml(plant.photoUrl, 36, '8px')
               : `<span class="upcoming-card-emoji-tile">${escapeHtml(plant.emoji)}</span>`}
@@ -4784,12 +4729,107 @@ let pendingForeignComplete = null;
 // actor taps Complete. Own/unassigned tasks run `proceed` synchronously — zero
 // behavior change. The reschedule sheet (fired inside markTaskDone for late
 // tasks) therefore appears AFTER this confirmation.
-function maybeConfirmForeignComplete(plantId, taskId, proceed) {
+function foreignAssignee(plantId, taskId) {
   const task = getTask(plantId, taskId);
   const assignee = task ? membersCache.find(m => m.id === task.ownerId) : null;
-  if (!assignee || assignee.id === currentMemberId) { proceed(); return; }
+  return assignee && assignee.id !== currentMemberId ? assignee : null;
+}
+
+function maybeConfirmForeignComplete(plantId, taskId, proceed) {
+  const assignee = foreignAssignee(plantId, taskId);
+  if (!assignee) { proceed(); return; }
   pendingForeignComplete = proceed;
-  openConfirmCompleteSheet(plantId, task, assignee);
+  openConfirmCompleteSheet(plantId, getTask(plantId, taskId), assignee);
+}
+
+// Caring tab: closes the row's gap, then marks the task done with an Undo toast.
+function completeCaringRow(row, plantId, taskId) {
+  const task = getTask(plantId, taskId);
+  const taskName = getTaskConfig(task)?.name ?? task?.name ?? 'Task';
+  const plantName = getPlant(plantId)?.name ?? '';
+  collapseCaringRow(row);
+  setTimeout(() => {
+    markTaskDone(plantId, taskId);
+    showUndoDoneToast(plantId, taskId, taskName, plantName);
+  }, 280);
+}
+
+function collapseCaringRow(row) {
+  row.style.height = row.offsetHeight + 'px';
+  row.style.overflow = 'hidden';
+  requestAnimationFrame(() => { row.classList.add('marking-done'); });
+}
+
+// ---- Swipe on Caring task rows: right = Done, left = Skip this time ----
+// The gesture itself is in swipeRows.js; these decide what each side does.
+function caringSwipeActions(row) {
+  const task = getTask(row.dataset.plant, row.dataset.task);
+  if (!task) return {};
+  const right = { className: 'swipe-under--done', html: `<span class="swipe-under-icon">&#10003;</span>${t('home.aria.markDone')}` };
+  // The row resists toward a blocked side, so only a sign shows under it; the
+  // reason comes as a toast when the finger lifts.
+  const blocked = (key) => ({ className: 'swipe-under--blocked', html: '&#8856;', message: t(key), blocked: true });
+  if (!dueAfterSkip(task, todayStr())) return { right, left: blocked('caring.swipe.cantSkip') };
+  // Upcoming shows a task on each of its dates, but Skip moves only the next
+  // one: a later date (or any date of a task that's already due) can't be
+  // skipped on its own.
+  if (row.dataset.date && row.dataset.date !== computeNextDue(task)) {
+    return { right, left: blocked('caring.swipe.onlyNext') };
+  }
+  return { right, left: { className: 'swipe-under--skip', html: `${t('taskSheet.overdueSheet.skip')}<span class="swipe-under-icon">&#9197;</span>` } };
+}
+
+async function onCaringRowSwipe(row, side) {
+  const plantId = row.dataset.plant;
+  const taskId  = row.dataset.task;
+  const listRow = row.closest('.attention-row, .upcoming-row');
+  // Same rule as handleEvent: no changes while saved data is on screen.
+  if (showingSavedData) {
+    springBack(row);
+    showToast(t(savedDataOffline ? 'savedData.offlineToast' : 'savedData.waitToast'));
+    if (savedDataOffline) retrySavedDataRefresh();
+    return;
+  }
+  if (!listRow || listRow.classList.contains('marking-done')) { springBack(row); return; }
+  localStorage.setItem(SWIPE_HINT_KEY, '1'); // found it themselves: no hint needed
+
+  if (side === 'right') {
+    if (foreignAssignee(plantId, taskId)) {
+      // Someone else's task: back in place, then the usual "are you sure?" sheet.
+      springBack(row);
+      maybeConfirmForeignComplete(plantId, taskId, () => completeCaringRow(listRow, plantId, taskId));
+      return;
+    }
+    await slideOff(row, side);
+    completeCaringRow(listRow, plantId, taskId);
+    return;
+  }
+
+  await slideOff(row, side);
+  collapseCaringRow(listRow);
+  const skip = await skipTask(plantId, taskId);
+  renderApp();
+  if (skip) showUndoSkipToast(plantId, taskId, skip);
+}
+
+// One-time hint, the first time the Caring tab shows a swipeable row on a
+// touch screen: the top row slides a little each way to show what's under it.
+const SWIPE_HINT_KEY = 'swipe_hint_seen_v1';
+
+function maybeShowSwipeHint() {
+  if (localStorage.getItem(SWIPE_HINT_KEY)) return;
+  if (!window.matchMedia?.('(pointer: coarse)').matches) return;
+  setTimeout(() => {
+    if (showingSavedData || activeTab !== 'schedule' || state.view !== 'home') return;
+    if (document.getElementById('sheet')?.classList.contains('active')) return;
+    if (document.body.classList.contains('menu-open') || document.getElementById('coachmark-tooltip')) return;
+    const row = document.querySelector('#app .swipe-row');
+    if (!row) return;
+    const r = row.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) return;
+    localStorage.setItem(SWIPE_HINT_KEY, '1');
+    nudgeRow(row, caringSwipeActions(row));
+  }, 700);
 }
 
 function openConfirmCompleteSheet(plantId, task, assignee) {
@@ -7851,18 +7891,9 @@ async function handleEvent(e) {
     case 'home-mark-done': {
       const _homeRow = target.closest('.attention-row, .upcoming-row');
       if (!_homeRow || _homeRow.classList.contains('marking-done')) break;
-      const _homeTask = getTask(plantId, taskId);
-      const _homeName = getTaskConfig(_homeTask)?.name ?? _homeTask?.name ?? 'Task';
-      const _homePlantName = getPlant(plantId)?.name ?? '';
       maybeConfirmForeignComplete(plantId, taskId, () => {
         target.classList.add('done');
-        _homeRow.style.height = _homeRow.offsetHeight + 'px';
-        _homeRow.style.overflow = 'hidden';
-        requestAnimationFrame(() => { _homeRow.classList.add('marking-done'); });
-        setTimeout(() => {
-          markTaskDone(plantId, taskId);
-          showUndoDoneToast(plantId, taskId, _homeName, _homePlantName);
-        }, 280);
+        completeCaringRow(_homeRow, plantId, taskId);
       });
       break;
     }
@@ -7921,8 +7952,23 @@ async function handleEvent(e) {
 
     case 'caring-skip-task': {
       closeSheet();
-      await skipTask(plantId, taskId);
+      const _skip = await skipTask(plantId, taskId);
       renderApp();
+      if (_skip) showUndoSkipToast(plantId, taskId, _skip);
+      break;
+    }
+
+    case 'caring-undo-skip': {
+      const _undoToast = document.getElementById('toast');
+      _undoToast?.classList.remove('visible', 'toast--interactive');
+      clearTimeout(_undoToast?._hideTimeout);
+      const _skipInfo = pendingSkipUndos.get(taskId);
+      pendingSkipUndos.delete(taskId);
+      if (_skipInfo) {
+        const _undone = undoSkipTask(plantId, taskId, _skipInfo);
+        renderApp();
+        await _undone;
+      }
       break;
     }
 
@@ -9476,6 +9522,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('sheet').addEventListener('click', handleEvent);
   document.getElementById('menu-panel').addEventListener('click', handleEvent);
   document.getElementById('toast').addEventListener('click', handleEvent);
+  attachSwipeRows(document.getElementById('app'), {
+    rowSelector: '.swipe-row',
+    actionsFor: caringSwipeActions,
+    onSwipe: onCaringRowSwipe,
+    onBlocked: (row, action) => showToast(escapeHtml(action.message)),
+  });
 
   document.getElementById('sheet').addEventListener('change', (ev) => {
     if (ev.target?.id === 'add-note-file-input') {

@@ -292,6 +292,9 @@ export const TRANSLATIONS = {
 
     'menu.toast.undo':                      "Undo",
     'caring.toast.skipped':                 "Skipped {task} · {plant}",
+    // BL-016: the Undo toast after the Keep / Change choice.
+    'caring.toast.doneNextDue':             "{task} · {plant} · next due {date}",
+    'caring.toast.doneChanged':             "{task} · {plant} · schedule changed · next due {date}",
     'caring.swipe.cantSkip':                "One-off tasks can't be skipped",
     'caring.swipe.onlyNext':                "Only the next date can be skipped",
     'menu.toast.noteAdded':                 "Note added",
@@ -592,6 +595,8 @@ export const TRANSLATIONS = {
     // pluralization inconsistency preserved verbatim — the yearly headline and
     // the delta pill are plural-aware (tn), while the interval/weekday headline
     // and interval recurrence summary are always "days" (fixed, byte-identical).
+    'reschedule.markedDone':              "Marked done",
+    'reschedule.notDoneUndo':             "Not done yet? Undo",
     'reschedule.keepOriginal.title':      "Keep Original Schedule",
     'reschedule.acceptModified.title':    "Accept Modified Schedule",
     'reschedule.todayIs':                 "Today is {date}",
@@ -893,6 +898,8 @@ export const TRANSLATIONS = {
     'menu.changePassword.errorTooShort': "La contraseña debe tener al menos 8 caracteres.",
     'menu.toast.undo': "Deshacer",
     'caring.toast.skipped': "Omitida: {task} · {plant}",
+    'caring.toast.doneNextDue': "{task} · {plant} · vence {date}",
+    'caring.toast.doneChanged': "{task} · {plant} · programa cambiado · vence {date}",
     'caring.swipe.cantSkip': "Las tareas de única vez no se pueden omitir",
     'caring.swipe.onlyNext': "Solo se puede omitir la próxima fecha",
     'menu.toast.noteAdded': "Nota agregada",
@@ -1153,6 +1160,8 @@ export const TRANSLATIONS = {
     'relativeTime.activity.hoursAgo': "hace {n}h",
 
     // reschedule
+    'reschedule.markedDone': "Marcada como hecha",
+    'reschedule.notDoneUndo': "¿Aún no está hecha? Deshacer",
     'reschedule.keepOriginal.title': "Mantener Programa Original",
     'reschedule.acceptModified.title': "Aceptar Programa Modificado",
     'reschedule.todayIs': "Hoy es {date}",

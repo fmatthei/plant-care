@@ -500,6 +500,9 @@ function isIOSSafari() {
 }
 
 const IOS_SHARE_ICON = `<svg class="ios-step-svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></svg>`;
+// Safari's page menu in the address bar (newer compact layout), where Share
+// lives when the bottom toolbar has neither Share nor •••.
+const IOS_PAGE_MENU_ICON = `<svg class="ios-step-svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>`;
 
 function renderIOSInstallTakeover() {
   document.getElementById('app').innerHTML = isIOSSafari()
@@ -515,7 +518,7 @@ function renderInstallStepsHTML() {
         <h2>${t('install.takeover.title')}</h2>
         <p class="ios-install-lead">${t('install.takeover.lead')}</p>
         <ol class="ios-install-steps">
-          <li><span class="ios-step-num">1</span><span class="ios-step-text">${t('install.steps.tapShare', { share: `<span class="ios-step-pill">${IOS_SHARE_ICON} ${t('install.steps.shareLabel')}</span>`, more: `<span class="ios-step-pill">•••</span>` })}</span></li>
+          <li><span class="ios-step-num">1</span><span class="ios-step-text">${t('install.steps.tapShare', { share: `<span class="ios-step-pill">${IOS_SHARE_ICON} ${t('install.steps.shareLabel')}</span>`, more: `<span class="ios-step-pill">•••</span>`, menu: `<span class="ios-step-pill" aria-label="${t('install.steps.menuLabel')}">${IOS_PAGE_MENU_ICON}</span>` })}</span></li>
           <li><span class="ios-step-num">2</span><span class="ios-step-text">${t('install.steps.viewMore', { label: `<span class="ios-step-pill">${t('install.steps.viewMoreLabel')}</span>` })}</span></li>
           <li><span class="ios-step-num">3</span><span class="ios-step-text">${t('install.steps.addToHome', { label: `<span class="ios-step-pill">${t('install.steps.addToHomeLabel')}</span>` })}</span></li>
           <li><span class="ios-step-num">4</span><span class="ios-step-text">${t('install.steps.tapAdd', { label: `<span class="ios-step-pill">${t('install.steps.addLabel')}</span>` })}</span></li>

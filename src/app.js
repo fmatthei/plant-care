@@ -10,7 +10,7 @@ import {
   FOREGROUND_RELOAD_THRESHOLD_MS, POLL_INTERVAL_MS, CARE_ICON, CUSTOM_ICONS,
 } from './constants.js';
 import {
-  MONTH_NAMES, localeWeekdayNames, localeWeekdayNamesAbbr, localeMonthNames,
+  localeWeekdayNames, localeWeekdayNamesAbbr, localeMonthNames,
   localeMonthShort, activeLocale, t, tn, displayLocale, setLocale, careVerb,
 } from './i18n.js';
 import {
@@ -1381,7 +1381,7 @@ function lastCareLabel(plant) {
   const dateStr = entry.date ?? (entry.createdAt ? entry.createdAt.split('T')[0] : null);
   if (!dateStr) return '';
   const when = relativeDaysLabel(dateStr);
-  return `<div class="last-care-line">${t('home.lastCare')} ${escapeHtml(entry.taskName)} · ${when}</div>`;
+  return `<div class="last-care-line">${t('home.lastCare')} ${escapeHtml(displayTaskName(entry.taskName))} · ${when}</div>`;
 }
 
 // Formats an ISO timestamp as "2h ago", "Yesterday", "Mar 28", etc.
@@ -1549,10 +1549,27 @@ function avatarInitial(name) {
 }
 
 // Returns config for a task, falling back to task.customName/customIcon for custom tasks
+// BL-005: built-in task names are saved in English and translated only when
+// shown, so switching language just works. Keyed by the saved English name;
+// custom tasks keep the name the user typed.
+const ONBOARDING_TASK_NAME = 'Watering (Example)';
+const PRESET_NAME_KEYS = new Map([
+  ...Object.entries(TASK_CONFIG).map(([key, cfg]) => [cfg.name, `taskPreset.${key}`]),
+  [ONBOARDING_TASK_NAME, 'taskPreset.example'],
+]);
+function displayTaskName(name) {
+  const key = name != null ? PRESET_NAME_KEYS.get(name) : null;
+  return key ? t(key) : name;
+}
+
+// `name` is for display (translated for built-in tasks); `storedName` is the
+// saved name, for anything written to the database or sent to others.
 function getTaskConfig(task) {
   if (TASK_CONFIG[task.id]) return TASK_CONFIG[task.id];
+  const storedName = task.name ?? task.customName ?? task.id;
   return {
-    name: task.name ?? task.customName ?? task.id,
+    name: isCustomTaskType(task.type) ? storedName : displayTaskName(storedName),
+    storedName,
     icon: task.icon ?? task.customIcon ?? '🌿',
     type: task.type ?? 'custom',
   };
@@ -1642,7 +1659,7 @@ async function saveTaskCompletion(plant, task, completion) {
     createdAt: new Date().toISOString(),
     author: activeUser, memberId: currentMemberId,
     taskId: task.id,
-    taskName: taskCfg.name,
+    taskName: taskCfg.storedName,
     taskType: taskCfg.type,
   };
   plant.careLog.unshift(logEntry);
@@ -1668,7 +1685,7 @@ async function saveTaskCompletion(plant, task, completion) {
         plant_id:            plantId,
         task_id:             taskId,
         household_member_id: currentMemberId,
-        task_name:           taskCfg.name,
+        task_name:           taskCfg.storedName,
         task_type:           taskCfg.type,
         date:                todayStr(),
       })
@@ -1721,7 +1738,7 @@ async function saveTaskCompletion(plant, task, completion) {
   notifyPush({
     event_type:      'task_done',
     plant_name:      plant.name,
-    task_name:       taskCfg.name,
+    task_name:       taskCfg.storedName,
     task_type:       taskCfg.type,
     actor_name:      activeUser,
     actor_member_id: currentMemberId,
@@ -1751,6 +1768,16 @@ function taskRecurrenceJson(task) {
     : task.recurrenceType === 'yearly'
     ? { type: 'yearly', month: task.recurrenceMonth, day: task.recurrenceDay }
     : { type: task.recurrenceType, every: task.frequencyDays, unit: task.recurrenceUnit ?? 'days', days: task.weekdays ?? [] };
+}
+
+// A task's schedule as one comparable string: type plus only the fields that
+// type uses (an interval task may carry stale weekdays, and so on).
+function scheduleKey(task) {
+  const type = task.recurrenceType ?? 'interval';
+  if (type === 'weekdays') return `weekdays:${[...(task.weekdays ?? [])].sort((a, b) => a - b).join(',')}`;
+  if (type === 'yearly')   return `yearly:${task.recurrenceMonth}-${task.recurrenceDay}`;
+  if (type === 'one-off')  return 'one-off';
+  return `interval:${task.frequencyDays ?? 7}`;
 }
 
 async function undoMarkTaskDone(plantId, taskId) {
@@ -1847,7 +1874,7 @@ async function skipTask(plantId, taskId) {
       createdAt: new Date().toISOString(),
       author: activeUser, memberId: currentMemberId,
       taskId: task.id,
-      taskName: cfg.name,
+      taskName: cfg.storedName,
       taskType: 'skipped',
     };
     plant.careLog.unshift(entry);
@@ -1866,7 +1893,7 @@ async function skipTask(plantId, taskId) {
         plant_id:            plantId,
         task_id:             taskId,
         household_member_id: currentMemberId,
-        task_name:           cfg.name,
+        task_name:           cfg.storedName,
         task_type:           'skipped',
         date:                today,
       })
@@ -1934,6 +1961,9 @@ async function updateTask(plantId, taskId, updates) {
   if ('instructionsUpdatedAt' in updates) dbUpdates.instructions_updated_at = updates.instructionsUpdatedAt;
   if ('name'            in updates) dbUpdates.name              = updates.name;
   if ('icon'            in updates) dbUpdates.icon              = updates.icon;
+  // BL-002: what undoing today's completion puts back (see sheet-save-task).
+  if ('preCompletionNextDueOverride' in updates) dbUpdates.pre_completion_next_due_override = updates.preCompletionNextDueOverride;
+  if ('preCompletionRecurrence'      in updates) dbUpdates.pre_completion_recurrence        = updates.preCompletionRecurrence;
 
   // Fire a reassignment push only when the owner actually changed — the sheet
   // save always includes `owner`, so an unchanged owner must not notify.
@@ -2965,12 +2995,12 @@ function renderHomeActivityFeed() {
       const verb = careVerb(item.taskType);
       const icon = CARE_ICON[item.taskType] ?? '🌿';
       const text = isSkipped
-        ? t('activityFeed.skipped', { actor: escapeHtml(item.member), task: escapeHtml(item.taskName) })
+        ? t('activityFeed.skipped', { actor: escapeHtml(item.member), task: escapeHtml(displayTaskName(item.taskName)) })
         : verb
           ? t('activityFeed.care', { actor: escapeHtml(item.member), verb: escapeHtml(verb), plant: escapeHtml(item.plantName) })
           : item.taskType === 'custom'
-            ? t('activityFeed.careCustom', { actor: escapeHtml(item.member), task: escapeHtml(item.taskName), plant: escapeHtml(item.plantName) })
-            : t('activityFeed.careOther', { actor: escapeHtml(item.member), task: escapeHtml(item.taskName), plant: escapeHtml(item.plantName) });
+            ? t('activityFeed.careCustom', { actor: escapeHtml(item.member), task: escapeHtml(displayTaskName(item.taskName)), plant: escapeHtml(item.plantName) })
+            : t('activityFeed.careOther', { actor: escapeHtml(item.member), task: escapeHtml(displayTaskName(item.taskName)), plant: escapeHtml(item.plantName) });
       html += `
       <div class="activity-row activity-row--home${isSkipped ? ' activity-row-skipped' : ''}">
         <span class="activity-icon${isSkipped ? ' activity-icon-skipped' : ''}">${escapeHtml(icon)}</span>
@@ -3062,7 +3092,7 @@ function renderOnboardingInlineTaskCard() {
   // #351: derive copy from the real onboarding task (created via the Add Task
   // sheet in #349). Fall back gracefully if it can't be resolved.
   const onboardingTask = getTask(onboardingPlantId, onboardingTaskId);
-  const cardName  = onboardingTask?.name ?? 'Watering (Example)';
+  const cardName  = displayTaskName(onboardingTask?.name ?? ONBOARDING_TASK_NAME);
   const cardSub   = onboardingTask ? recurrenceLabel(onboardingTask) : '';
 
   return `
@@ -3794,7 +3824,7 @@ function buildHouseholdActivityContent() {
       let titleText, subtitleText, taskIcon, photoThumbHtml = '';
       const isSkipped = item.type === 'care' && item.taskType === 'skipped';
       if (item.type === 'care') {
-        titleText    = item.taskName ?? t('manageHouseholds.careFallback');
+        titleText    = displayTaskName(item.taskName) ?? t('manageHouseholds.careFallback');
         subtitleText = isSkipped ? `${plantName} · ${t('plantDetail.careLog.skipped')}` : plantName;
         taskIcon     = CARE_ICON[item.taskType] ?? '✅';
       } else {
@@ -4185,12 +4215,12 @@ function renderSummaryTab(plant) {
         const verb        = careVerb(tType);
         const author      = e.author ?? t('home.authorFallback');
         const primary     = isSkipped
-          ? t('activityFeed.skipped', { actor: author, task: e.taskName ?? t('home.taskFallback') })
+          ? t('activityFeed.skipped', { actor: author, task: displayTaskName(e.taskName) ?? t('home.taskFallback') })
           : verb
             ? t('activityFeed.care', { actor: author, verb, plant: plant.name })
             : tType === 'custom'
-              ? t('activityFeed.careCustom', { actor: author, task: e.taskName ?? t('home.careFallback'), plant: plant.name })
-              : t('activityFeed.careOther', { actor: author, task: e.taskName ?? t('home.careFallback'), plant: plant.name });
+              ? t('activityFeed.careCustom', { actor: author, task: displayTaskName(e.taskName) ?? t('home.careFallback'), plant: plant.name })
+              : t('activityFeed.careOther', { actor: author, task: displayTaskName(e.taskName) ?? t('home.careFallback'), plant: plant.name });
         const isDoneToday = !isSkipped && e.date === today;
         const tileHtml    = isSkipped
           ? `<span class="activity-icon-skipped" style="width:40px;height:40px;background:#f4f6f2;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">${escapeHtml(icon)}</span>`
@@ -4485,7 +4515,7 @@ function renderCareLogNewRow(entry, plant) {
   <div class="carelog-new-card">
     ${iconTileHtml}
     <div class="carelog-new-info">
-      <span class="carelog-new-name">${escapeHtml(entry.taskName ?? '')}</span>
+      <span class="carelog-new-name">${escapeHtml(displayTaskName(entry.taskName) ?? '')}</span>
       <span class="carelog-new-time${isSkipped ? ' activity-sub-skipped' : ''}">${isSkipped ? t('plantDetail.careLog.skipped') : '—'}</span>
     </div>
     <div class="carelog-new-owner" style="background:${escapeHtml(color)};">${escapeHtml(initial)}</div>
@@ -4888,6 +4918,19 @@ function intervalOccurrencesAfterToday(anchorDate, intervalDays, count) {
   return out;
 }
 
+// The first `count` dates strictly after today on a yearly month/day.
+function yearlyOccurrencesAfterToday(month, day, count) {
+  const out = [];
+  if (!month || !day) return out;
+  let from = addDays(todayStr(), 1);
+  while (out.length < count) {
+    const next = nextYearlyOccurrence(month, day, from);
+    out.push(next);
+    from = addDays(next, 1);
+  }
+  return out;
+}
+
 // The first `count` dates strictly after today that fall on any of the given weekday numbers.
 function weekdayOccurrencesAfterToday(weekdays, count) {
   const valid = (weekdays ?? []).filter(d => Number.isInteger(d) && d >= 0 && d <= 6);
@@ -4910,82 +4953,6 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   const recType = task.recurrenceType ?? 'interval';
   if (recType === 'one-off') return;
 
-  // Yearly uses a simplified, text-only card (no 28-day grid — the next occurrence
-  // is ~a year out, off-grid). Two options share the overlay shell and the same
-  // reschedule-keep-original / reschedule-modify data-actions as interval/weekday.
-  // markTaskDone has already set lastDone=today (and cleared any override), so
-  // computeNextDue(task) here is the post-#401-8 next-year original anchor.
-  if (recType === 'yearly') {
-    const today       = todayStr();
-    const shiftMonth  = Number(today.slice(5, 7));   // completion-date month
-    const shiftDay    = Number(today.slice(8, 10));  // completion-date day
-    const shiftLabel  = formatDateShort(today);      // e.g. "Jul 8"
-    // Keep = the next original anchor strictly after today (never skips: an
-    // early completion leaves this year's anchor due; a completion after New
-    // Year does not jump a whole year). computeNextDue() would instead return
-    // the anchor in the year after lastDone's year (#401-8), so when the two
-    // differ, Keep pins the date via next_due_override (see keepFirstDate).
-    const keepNextDue = nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, addDays(today, 1));
-    const keepLabel   = keepNextDue ? formatDate(keepNextDue) : '—';
-    const anchorLabel = `${YEARLY_MONTH_NAMES[(task.recurrenceMonth ?? 1) - 1]} ${task.recurrenceDay ?? ''}`;
-    const isLate      = displacement > 0;   // #401-12: yearly is late when a prior cycle's anchor has already passed
-    const offsetDays  = Math.abs(displacement);
-    const headlineColor = isLate ? '#a32d2d' : '#2e6b28';   // red only for late, matching the interval branch
-    // formatFullDate is a const declared further down (interval/weekday path) —
-    // out of scope here (TDZ), so inline the same "Wkd, Mon D" format.
-    const todayFull   = new Date(today + 'T12:00:00').toLocaleDateString(displayLocale(), { weekday: 'short', month: 'short', day: 'numeric' });
-
-    const yearlyCard = `
-      <div style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;">
-        <div style="display:flex;align-items:center;gap:12px;padding:12px;background:#f7f8f6;border-radius:12px;margin-bottom:16px;">
-          <div style="width:44px;height:44px;border-radius:10px;background:#e8f5e9;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${escapeHtml(cfg.icon)}</div>
-          <div>
-            <div style="font-size:15px;font-weight:700;color:#1a2e1a;margin:0 0 2px;">${escapeHtml(cfg.name)} · ${escapeHtml(plant.name)}</div>
-            <div style="font-size:12px;color:#6b7c6b;">${t('reschedule.yearly.everyYearOn', { anchor: escapeHtml(anchorLabel) })}</div>
-          </div>
-        </div>
-        <div style="font-size:18px;font-weight:600;color:${headlineColor};text-align:center;margin-bottom:4px;">${isLate ? tn('reschedule.yearly.runningLate', offsetDays) : tn('reschedule.yearly.runningEarly', offsetDays)}</div>
-        <div style="font-size:12px;color:#888;text-align:center;margin-bottom:16px;">${t('reschedule.todayIs', { date: todayFull })}</div>
-        <div data-action="reschedule-keep-original" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" data-direction="${isLate ? 'late' : 'early'}" data-days="${offsetDays}" style="background:#f7f8f6;border:1px solid #d8ddd4;border-radius:14px;padding:16px;cursor:pointer;margin-bottom:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-            <div>
-              <div style="font-size:14px;font-weight:600;color:#4a5e4a;margin-bottom:2px;">${t('reschedule.keepOriginal.title')}</div>
-              <div style="font-size:12px;color:#6b7c6b;">${t('reschedule.nextDue', { date: escapeHtml(keepLabel) })}</div>
-            </div>
-            <div style="font-size:20px;font-weight:300;color:#aaaaaa;line-height:1;">›</div>
-          </div>
-        </div>
-        <div data-action="reschedule-modify" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" data-direction="${isLate ? 'late' : 'early'}" data-days="${offsetDays}" style="background:#f0f7ec;border:2px solid #4a8c3f;border-radius:14px;padding:16px;cursor:pointer;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-            <div style="min-width:0;">
-              <div style="font-size:14px;font-weight:700;color:#2e6b28;margin-bottom:2px;">${t('reschedule.acceptModified.title')}</div>
-              <div style="font-size:12px;color:#2e6b28;">${t('reschedule.yearly.moveAnchor', { date: escapeHtml(shiftLabel) })}</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-              <div style="background:#c8e6c9;color:#1b5e20;font-size:12px;font-weight:500;padding:2px 8px;border-radius:20px;white-space:nowrap;flex-shrink:0;">&rarr; ${escapeHtml(shiftLabel)}</div>
-              <div style="font-size:20px;font-weight:300;color:#2e6b28;line-height:1;">›</div>
-            </div>
-          </div>
-        </div>
-      </div>`;
-
-    closeReschedulePrompt();
-    const overlay = document.createElement('div');
-    overlay.id = 'reschedule-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;overflow:hidden;';
-    // Stash the shifted anchor for reschedule-modify (yearly writes the anchor,
-    // not next_due_override — the override self-reverts on the next completion).
-    overlay.dataset.modifiedMonth = String(shiftMonth);
-    overlay.dataset.modifiedDay   = String(shiftDay);
-    // Only pin when the default next due differs — otherwise Keep writes
-    // nothing and the task carries no manual override.
-    overlay.dataset.keepFirstDate = keepNextDue && keepNextDue !== computeNextDue(task) ? keepNextDue : '';
-    overlay.innerHTML = yearlyCard;
-    overlay.addEventListener('click', handleEvent);
-    document.body.appendChild(overlay);
-    return;
-  }
-
   const isLate = displacement > 0;
   const absDays = Math.abs(displacement);
   const today = todayStr();
@@ -4995,18 +4962,32 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   // completions) are always shown.
   //   Keep:   the original rhythm's occurrences strictly after today. An
   //           early completion never skips the upcoming due date — it stays
-  //           the next due (interval and weekdays alike).
+  //           the next due (interval, weekdays and yearly alike).
   //   Modify: interval → the rhythm restarts from today; weekdays → the
-  //           weekday set shifts by the displacement.
+  //           weekday set shifts by the displacement; yearly → the yearly
+  //           date moves to today's month and day.
   const OCCURRENCES = 3;
   let keepDates = [];
   let modifiedDates = [];
   let shiftedWeekdays = null;
   let originalWeekdaysLabel = '';
   let modifiedWeekdaysLabel = '';
+  let yearlyAnchorLabel = '';
+  let yearlyShiftLabel = '';
+  let yearlyShift = null;
   const interval = Math.max(1, task.frequencyDays ?? 1);
 
-  if (recType === 'weekdays') {
+  if (recType === 'yearly') {
+    // A yearly date's month and day, in the display language (2028 is a leap
+    // year, so Feb 29 shows as itself).
+    const monthDayLabel = (m, d) =>
+      formatDateShort(`2028-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+    yearlyShift = { month: Number(today.slice(5, 7)), day: Number(today.slice(8, 10)) };
+    yearlyAnchorLabel = monthDayLabel(task.recurrenceMonth ?? 1, task.recurrenceDay ?? 1);
+    yearlyShiftLabel  = monthDayLabel(yearlyShift.month, yearlyShift.day);
+    keepDates     = yearlyOccurrencesAfterToday(task.recurrenceMonth, task.recurrenceDay, OCCURRENCES);
+    modifiedDates = yearlyOccurrencesAfterToday(yearlyShift.month, yearlyShift.day, OCCURRENCES);
+  } else if (recType === 'weekdays') {
     const origWd = (task.weekdays ?? []).slice();
     shiftedWeekdays = origWd.map(d => ((d + displacement) % 7 + 7) % 7);
     const sortAndDedupe = arr => Array.from(new Set(arr)).sort((a, b) => a - b);
@@ -5037,17 +5018,30 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
     ? tn('reschedule.deltaLater', shiftDays)
     : shiftDays < 0 ? tn('reschedule.deltaEarlier', Math.abs(shiftDays)) : '';
 
-  const recurrenceSummary = recType === 'weekdays'
+  const isYearly = recType === 'yearly';
+  const recurrenceSummary = isYearly
+    ? t('reschedule.yearly.everyYearOn', { anchor: yearlyAnchorLabel })
+    : recType === 'weekdays'
     ? originalWeekdaysLabel
     : tn('reschedule.recurrenceEveryDays', task.frequencyDays ?? 1);
 
+  // Yearly dates are a year apart, so they carry the year to tell them apart.
   const formatFullDate = (s) => new Date(s + 'T12:00:00')
-    .toLocaleDateString(displayLocale(), { weekday: 'short', month: 'short', day: 'numeric' });
+    .toLocaleDateString(displayLocale(), isYearly
+      ? { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }
+      : { weekday: 'short', month: 'short', day: 'numeric' });
+  const formatMarkerDate = (s) => isYearly
+    ? new Date(s + 'T12:00:00').toLocaleDateString(displayLocale(), { month: 'short', year: 'numeric' })
+    : formatDateShort(s);
 
-  const keepWhy = recType === 'weekdays'
+  const keepWhy = isYearly
+    ? escapeHtml(t('reschedule.yearly.everyYearOn', { anchor: yearlyAnchorLabel }))
+    : recType === 'weekdays'
     ? escapeHtml(originalWeekdaysLabel)
     : t('reschedule.keep.sameDates');
-  const modifyWhy = recType === 'weekdays'
+  const modifyWhy = isYearly
+    ? escapeHtml(t('reschedule.yearly.everyYearOn', { anchor: yearlyShiftLabel }))
+    : recType === 'weekdays'
     ? escapeHtml(modifiedWeekdaysLabel)
     : tn('reschedule.modify.fromToday', interval);
 
@@ -5069,7 +5063,7 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
     for (let i = 0; i < 2; i++) {
       const pct = (daysBetween(today, dates[i]) / timelineSpan * 100).toFixed(2);
       markers += `<div style="position:absolute;top:19px;left:${pct}%;width:16px;height:16px;margin-left:-8px;border-radius:5px;background:${markerColor};"></div>`
-        + `<div style="position:absolute;top:39px;left:${pct}%;transform:translateX(-50%);font-size:10.5px;color:#6b7c6b;white-space:nowrap;">${escapeHtml(formatDateShort(dates[i]))}</div>`;
+        + `<div style="position:absolute;top:39px;left:${pct}%;transform:translateX(-50%);font-size:10.5px;color:#6b7c6b;white-space:nowrap;">${escapeHtml(formatMarkerDate(dates[i]))}</div>`;
     }
     return `
       <div style="position:relative;height:54px;margin:12px 22px 0;">
@@ -5086,10 +5080,12 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
         <div style="width:44px;height:44px;border-radius:10px;background:${isLate ? '#fce8e8' : '#e8f5e9'};display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${escapeHtml(cfg.icon)}</div>
         <div>
           <div style="font-size:15px;font-weight:700;color:#1a2e1a;margin:0 0 2px;">${escapeHtml(cfg.name)} · ${escapeHtml(plant.name)}</div>
-          <div style="font-size:12px;color:#6b7c6b;">${escapeHtml(recurrenceSummary)} · ${t('reschedule.summaryDue', { date: formatDateShort(mostRecentDueDate) })}</div>
+          <div style="font-size:12px;color:#6b7c6b;">${escapeHtml(recurrenceSummary)}${mostRecentDueDate ? ` · ${t('reschedule.summaryDue', { date: escapeHtml(isYearly ? formatDate(mostRecentDueDate) : formatDateShort(mostRecentDueDate)) })}` : ''}</div>
         </div>
       </div>
-      <div style="font-size:18px;font-weight:600;color:${headlineColor};text-align:center;margin-bottom:4px;">${isLate ? tn('reschedule.runningLate', absDays) : tn('reschedule.daysEarly', absDays)}</div>
+      <div style="font-size:18px;font-weight:600;color:${headlineColor};text-align:center;margin-bottom:4px;">${isYearly
+        ? (isLate ? tn('reschedule.yearly.runningLate', absDays) : tn('reschedule.yearly.runningEarly', absDays))
+        : (isLate ? tn('reschedule.runningLate', absDays) : tn('reschedule.daysEarly', absDays))}</div>
       <div style="font-size:12px;color:#888;text-align:center;margin-bottom:16px;">${t('reschedule.todayIs', { date: formatFullDate(today) })}</div>
       <div data-action="reschedule-keep-original" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" data-direction="${isLate ? 'late' : 'early'}" data-days="${absDays}" style="background:#f7f8f6;border:1px solid #d8ddd4;border-radius:14px;padding:14px;cursor:pointer;margin-bottom:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -5128,7 +5124,14 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   //     date via next_due_override.
   //   weekdays — the default next due IS the original weekday set: Keep writes
   //     nothing; Modify writes the shifted weekdays + their first date.
-  if (recType === 'weekdays' && shiftedWeekdays) {
+  //   yearly — Modify writes the shifted month and day (not an override,
+  //     which would revert on the next completion); Keep pins the next
+  //     original date only when it differs from the default next due.
+  if (isYearly) {
+    overlay.dataset.modifiedMonth = String(yearlyShift.month);
+    overlay.dataset.modifiedDay   = String(yearlyShift.day);
+    overlay.dataset.keepFirstDate = keepDates[0] !== computeNextDue(task) ? keepDates[0] : '';
+  } else if (recType === 'weekdays' && shiftedWeekdays) {
     overlay.dataset.modifiedFirstDate = modifiedDates[0] ?? '';
     overlay.dataset.modifiedWeekdays = JSON.stringify(shiftedWeekdays);
   } else {
@@ -6077,7 +6080,7 @@ function renderEditTaskSheet(plantId, taskId) {
 
     <div style="padding:10px 16px;border-bottom:0.5px solid #f0f0ee;">
       <label class="form-label" style="${rowLabelStyle}">${t('taskSheet.field.taskName')}</label>
-      <input type="text" class="form-input" id="sheet-task-name" value="${escapeHtml(task.name ?? '')}"${isCustom ? '' : ' disabled'} style="background:${isCustom ? '#f8f8f6' : '#f0f0ee'};border:0.5px solid #e0e0dc;border-radius:8px;padding:8px 10px;font-size:14px;width:100%;box-sizing:border-box;${isCustom ? '' : 'color:#8a8d86;cursor:not-allowed;'}">
+      <input type="text" class="form-input" id="sheet-task-name" value="${escapeHtml((isCustom ? task.name : displayTaskName(task.name)) ?? '')}"${isCustom ? '' : ' disabled'} style="background:${isCustom ? '#f8f8f6' : '#f0f0ee'};border:0.5px solid #e0e0dc;border-radius:8px;padding:8px 10px;font-size:14px;width:100%;box-sizing:border-box;${isCustom ? '' : 'color:#8a8d86;cursor:not-allowed;'}">
     </div>
 
     ${renderInstructionsRow(task.instructions)}
@@ -6157,14 +6160,14 @@ function renderAddTaskStep1(plantId) {
       return `
       <div class="task-type-option task-type-option-disabled">
         <span class="task-type-icon">${escapeHtml(cfg.icon)}</span>
-        <span class="task-type-name">${escapeHtml(cfg.name)}</span>
+        <span class="task-type-name">${escapeHtml(t(`taskPreset.${key}`))}</span>
         <span class="task-type-assigned">${t('taskSheet.type.added')}</span>
       </div>`;
     }
     return `
       <div class="task-type-option" data-action="add-task-select-type" data-plant="${plantId}" data-type-key="${key}">
         <span class="task-type-icon">${escapeHtml(cfg.icon)}</span>
-        <span class="task-type-name">${escapeHtml(cfg.name)}</span>
+        <span class="task-type-name">${escapeHtml(t(`taskPreset.${key}`))}</span>
       </div>`;
   }).join('');
 
@@ -6214,7 +6217,7 @@ function renderAddTaskStep2(plantId, typeKey, prefill = {}) {
 
   const plant = getPlant(plantId);
   const headerIcon = isCustom ? CUSTOM_ICONS[0] : cfg.icon;
-  const headerName = isCustom ? t('taskSheet.customTask.header') : cfg.name;
+  const headerName = isCustom ? t('taskSheet.customTask.header') : t(`taskPreset.${typeKey}`);
 
   const customFields = isCustom ? `
     <div id="edit-task-icon-picker" class="icon-picker" style="display:none;padding:8px 16px;border-bottom:0.5px solid #f0f0ee;">
@@ -6575,22 +6578,19 @@ function openSlideshow(plantId, originPhotoId) {
     }
   });
 
-  let touchStartX = null;
-  photoArea.addEventListener('touchstart', (e) => {
-    touchStartX = e.touches[0]?.clientX ?? null;
-  }, { passive: true });
-  photoArea.addEventListener('touchend', (e) => {
-    if (touchStartX == null) return;
-    const endX = e.changedTouches[0]?.clientX ?? touchStartX;
-    const deltaX = endX - touchStartX;
-    touchStartX = null;
-    if (deltaX > 40 && currentIndex > 0) {
-      currentIndex--;
+  // BL-011: pinch and double-tap zoom, like the photo page and fullscreen
+  // photo. A sideways swipe changes photo only when not zoomed (then a drag
+  // pans); the zoom resets when the next photo loads.
+  attachPhotoGestures(img, {
+    surface: photoArea,
+    doubleTap: true,
+    onSwipe: (dir) => {
+      const next = currentIndex + dir;
+      if (next < 0 || next >= sequence.length) return false;
+      currentIndex = next;
       renderCurrent();
-    } else if (deltaX < -40 && currentIndex < sequence.length - 1) {
-      currentIndex++;
-      renderCurrent();
-    }
+      return true;
+    },
   });
 
   document.addEventListener('keydown', onKey);
@@ -7383,7 +7383,7 @@ async function handleSaveNewTask() {
     type = cfg.type;
   }
   // The onboarding sample task is a real, persistent water task with a fixed name.
-  if (isOnboardingTaskSave) name = 'Watering (Example)';
+  if (isOnboardingTaskSave) name = ONBOARDING_TASK_NAME;
 
   const container = document.getElementById('recurrence-container');
   const recType = container?.classList.contains('recurrence-weekdays') ? 'weekdays'
@@ -8642,6 +8642,19 @@ async function handleEvent(e) {
         taskUpdates.instructionsUpdatedAt = new Date().toISOString();
       }
 
+      // BL-002 "your edit wins": undoing a completion puts back the schedule
+      // and due date from before it — but a change made here afterwards is the
+      // user's own decision, so undo must leave it alone. Point the undo
+      // snapshot at the edited values. (Without a completion today the
+      // snapshot is unused, and the next mark-done overwrites it.)
+      const _before = getTask(pid, tid);
+      if (_before && scheduleKey(_before) !== scheduleKey({ ..._before, ...taskUpdates })) {
+        taskUpdates.preCompletionRecurrence = null; // null = undo leaves the recurrence as it is
+      }
+      if (_before && 'nextDueOverride' in taskUpdates && (taskUpdates.nextDueOverride ?? null) !== (_before.nextDueOverride ?? null)) {
+        taskUpdates.preCompletionNextDueOverride = taskUpdates.nextDueOverride ?? null;
+      }
+
       // Wait for the save: on failure updateTask reverts and shows an error,
       // and the sheet stays open with the edits so Save can be tapped again.
       target.disabled = true;
@@ -9224,7 +9237,6 @@ function attachFutureDateSelectListeners(prefix) {
 // recurrence state: one-off → "Due date", interval → "First due date",
 // weekdays → "Start from".
 // ===== Yearly recurrence UI helpers (Add/Edit Task sheet) =====
-const YEARLY_MONTH_NAMES = MONTH_NAMES; // shared source (Brief #44a)
 // Max selectable day per 1-based month. February is 29 so a Feb 29 anchor is
 // pickable; the engine (Build 1) resolves it to Mar 1 in non-leap years.
 const YEARLY_MONTH_MAXDAY = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];

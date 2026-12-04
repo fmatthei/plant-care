@@ -64,19 +64,21 @@ test('Caring: mark done, Undo, then Skip', async ({ page }) => {
     const overdueRow = page.locator(`[data-action="caring-overdue-row-tap"][data-task="${QA_TASK_ID}"]`).first();
     await expect(overdueRow, 'the QA task starts out overdue').toBeVisible();
 
-    // 1. Mark done → the done message with Undo appears and the task leaves the overdue list
+    // 1. Mark done → the task leaves the overdue list. Off its cycle, the
+    //    "Marked done — keep or change the schedule?" prompt opens first and
+    //    the done message waits for the choice; on its cycle (every 3rd day
+    //    for the QA task) the done message with Undo appears at once.
     await overdueRow.click();
     await page.locator('[data-action="caring-action-mark-done"]').click();
     const undo = page.locator('#toast');
-    await expect(undo).toContainText('Watering');
+    const promptUndo = page.locator('#reschedule-overlay [data-action="reschedule-undo"]');
+    await expect(undo.filter({ hasText: 'Watering' }).or(promptUndo)).toBeVisible();
     await expect(overdueRow).toBeHidden();
 
-    // 2. Undo → the task is overdue again and its care-log row is gone
-    await undo.click();
-    // If the save finished first, the app may ask about rescheduling; Undo
-    // still reverses the completion, so the prompt is just dismissed.
-    const keep = page.locator('[data-action="reschedule-keep-original"]');
-    if (await keep.isVisible().catch(() => false)) await keep.first().click();
+    // 2. Undo (from the prompt or the done message) → the task is overdue
+    //    again and its care-log row is gone
+    if (await promptUndo.isVisible()) await promptUndo.click();
+    else await undo.click();
     await expect(overdueRow).toBeVisible();
     await expect.poll(async () => (await careLogSinceStart()).filter((r) => r.task_type !== 'skipped').length,
       { message: 'Undo deleted the done entry', timeout: 10_000 }).toBe(0);

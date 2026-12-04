@@ -1601,13 +1601,30 @@ const pendingCompletions = new Map();
 // right after calling), then both DB writes run in parallel. Resolves true once
 // saved; on failure the change is rolled back in memory and in the DB, the
 // screen is re-rendered and an error toast is shown, and it resolves false.
+// Whether marking `task` done today is off schedule, so the Keep / Change
+// prompt will open: { displacement, preDueDate }, or null. Call it before the
+// completion changes the task.
+function reschedulePromptInfo(task) {
+  const recType = task.recurrenceType ?? 'interval';
+  if (recType === 'one-off') return null;
+  const preDueDate = computeNextDue(task);
+  if (!preDueDate) return null;
+  const displacement = daysBetween(preDueDate, todayStr());
+  const every = task.frequencyDays;
+  if (Math.abs(displacement) < 1) return null;
+  if (recType === 'interval' && every > 0 && displacement % every === 0) return null;
+  return { displacement, preDueDate };
+}
+
 async function markTaskDone(plantId, taskId) {
   if (pendingCompletions.has(taskId)) return false;
   const plant = getPlant(plantId);
   const task = plant?.tasks.find(t => t.id === taskId);
   if (!task) return false;
 
-  const completion = { undone: false, careLogId: null };
+  // BL-016: when the prompt will open, the Undo toast waits for its choice
+  // (showUndoDoneToast checks this flag).
+  const completion = { undone: false, careLogId: null, willPrompt: !!reschedulePromptInfo(task) };
   completion.promise = saveTaskCompletion(plant, task, completion);
   pendingCompletions.set(taskId, completion);
   try {
@@ -1624,7 +1641,7 @@ async function saveTaskCompletion(plant, task, completion) {
   // Capture pre-mark-done schedule so we can prompt to reschedule if the
   // completion is off the original due date. Skip one-off tasks entirely.
   const preRecType = task.recurrenceType ?? 'interval';
-  const preDueDate = preRecType !== 'one-off' ? computeNextDue(task) : null;
+  const promptInfo = reschedulePromptInfo(task);
 
   // #411: preserve pre-completion schedule state so undo can restore the exact
   // due date instead of re-anchoring to today. Capture BEFORE overwriting; the
@@ -1750,13 +1767,10 @@ async function saveTaskCompletion(plant, task, completion) {
   // about rescheduling a completion that no longer exists.
   if (completion.undone) return true;
 
-  if (preDueDate) {
-    const displacement = daysBetween(preDueDate, todayStr());
-    const every = task.frequencyDays;
-    const isExactIntervalMultiple = preRecType === 'interval' && every > 0 && displacement % every === 0;
-    if (Math.abs(displacement) >= 1 && !isExactIntervalMultiple) {
-      showReschedulePrompt(plantId, taskId, displacement, preDueDate);
-    }
+  if (promptInfo) {
+    showReschedulePrompt(plantId, taskId, promptInfo.displacement, promptInfo.preDueDate);
+  } else if (deferredDoneToast?.taskId === taskId) {
+    deferredDoneToast = null; // no prompt after all: nothing to wait for
   }
   return true;
 }
@@ -2588,10 +2602,46 @@ function showUndoSkipToast(plantId, taskId, skip) {
   );
 }
 
+// BL-016: the Undo toast for a completion whose Keep / Change prompt is open,
+// shown once a choice is made (showDeferredDoneToast).
+let deferredDoneToast = null;
+
+// BL-017: a note's text for a list, or a grey "No note added." when it has
+// only a photo (an empty row looked broken). Display only.
+function noteTextHtml(text) {
+  const trimmed = (text ?? '').trim();
+  return trimmed
+    ? escapeHtml(trimmed)
+    : `<span style="color:#9aa093;font-style:italic;">${t('photos.noNote')}</span>`;
+}
+
 function showUndoDoneToast(plantId, taskId, taskName, plantName) {
+  if (pendingCompletions.get(taskId)?.willPrompt) {
+    deferredDoneToast = { plantId, taskId, taskName, plantName };
+    return;
+  }
   showToast(
     `&#10003; ${escapeHtml(taskName)} &middot; ${escapeHtml(plantName)} &middot; <span class="toast-link">${t('menu.toast.undo')}</span>`,
     { interactive: true, duration: 4000, data: { action: 'caring-undo-done', plant: plantId, task: taskId } }
+  );
+}
+
+// After the Keep / Change choice: the Undo toast, naming the next due date so
+// it's clear what Undo reverses (the completion and the choice, together).
+function showDeferredDoneToast(plantId, taskId, changed) {
+  const d = deferredDoneToast;
+  deferredDoneToast = null;
+  if (!d || d.taskId !== taskId) return;
+  const task = getTask(plantId, taskId);
+  const next = task ? computeNextDue(task) : null;
+  const date = next
+    ? new Date(next + 'T12:00:00').toLocaleDateString(displayLocale(), { weekday: 'short', month: 'short', day: 'numeric' })
+    : '';
+  const text = t(changed ? 'caring.toast.doneChanged' : 'caring.toast.doneNextDue',
+    { task: escapeHtml(d.taskName), plant: escapeHtml(d.plantName), date: escapeHtml(date) });
+  showToast(
+    `&#10003; ${text} &middot; <span class="toast-link">${t('menu.toast.undo')}</span>`,
+    { interactive: true, duration: 5000, data: { action: 'caring-undo-done', plant: plantId, task: taskId } }
   );
 }
 
@@ -3020,7 +3070,7 @@ function renderHomeActivityFeed() {
       html += `
       <div class="activity-row activity-row--home">
         <span class="activity-icon">💬</span>
-        <span class="activity-text">${t('activityFeed.noteOn', { actor: escapeHtml(item.member), plant: escapeHtml(item.plantName) })} · <span class="activity-note-preview">${escapeHtml(item.note)}</span></span>
+        <span class="activity-text">${t('activityFeed.noteOn', { actor: escapeHtml(item.member), plant: escapeHtml(item.plantName) })} · <span class="activity-note-preview">${noteTextHtml(item.note)}</span></span>
         ${thumbSlot}
         <span class="activity-time">${time}</span>
       </div>`;
@@ -4250,7 +4300,7 @@ function renderSummaryTab(plant) {
         const rowAction = isOwn
           ? `data-action="edit-note" data-note="${escapeHtml(n.id)}" data-plant="${escapeHtml(plant.id)}"`
           : '';
-        const bodyHtml = `<span style="font-size:13px;color:#4a4a4a;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px;">${escapeHtml(n.note ?? '')}</span>`;
+        const bodyHtml = `<span style="font-size:13px;color:#4a4a4a;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px;">${noteTextHtml(n.note)}</span>`;
         const thumbHtml = n.photoUrl
           ? `<span class="care-log-thumb"><img loading="lazy" class="activity-thumb-inline" ${thumbSrcAttrs(n.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(n.photoUrl)}" /></span>`
           : '';
@@ -4398,7 +4448,7 @@ function renderNotesTab(plant) {
       <div class="upcoming-card">
         <span class="upcoming-card-emoji-tile" style="background:#eef1e8;">${escapeHtml(plant.emoji)}</span>
         <span class="upcoming-card-divider"></span>
-        <div class="notes-tab-body">${escapeHtml(note.note)}</div>
+        <div class="notes-tab-body">${noteTextHtml(note.note)}</div>
         ${photoThumbHtml}
         <div class="notes-tab-owner" style="background:${escapeHtml(color)};">${escapeHtml(initial)}</div>
       </div>
@@ -4541,7 +4591,8 @@ function renderCareLogNoteRow(note) {
     }
   }
 
-  const preview = note.note.length > 30 ? note.note.slice(0, 30) + '…' : note.note;
+  const text    = (note.note ?? '').trim();
+  const preview = text.length > 30 ? text.slice(0, 30) + '…' : text;
 
   const photoThumbHtml = note.photoUrl
     ? `<span class="care-log-thumb"><img loading="lazy" class="carelog-note-thumb" ${thumbSrcAttrs(note.photoUrl)} alt="" data-action="add-note-view-photo" data-url="${escapeHtml(note.photoUrl)}" data-note-id="${escapeHtml(note.id)}" data-plant-id="${escapeHtml(note.plantId)}" style="width:36px;height:36px;border-radius:8px;border:1.5px solid #7a907f;" /></span>`
@@ -4556,7 +4607,7 @@ function renderCareLogNoteRow(note) {
     <span style="width:36px;height:36px;background:#e8f0fb;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">💬</span>
     <div class="carelog-new-info">
       <span class="carelog-new-name">${t('menu.toast.noteAdded')}</span>
-      <span class="carelog-new-time">${escapeHtml(preview)}</span>
+      <span class="carelog-new-time">${noteTextHtml(preview)}</span>
     </div>
     ${photoThumbHtml}
     <div class="carelog-new-owner" style="background:${escapeHtml(color)};">${escapeHtml(initial)}</div>
@@ -5075,7 +5126,8 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   };
 
   const cardHtml = `
-    <div style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;">
+    <div class="reschedule-card" style="background:#ffffff;border-radius:20px;padding:24px 20px;max-width:390px;width:calc(100% - 32px);max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;">
+      <div style="font-size:13px;font-weight:600;color:#3b6d11;text-align:center;margin:-4px 0 12px;">&#10003; ${t('reschedule.markedDone')}</div>
       <div style="display:flex;align-items:center;gap:12px;padding:12px;background:#f7f8f6;border-radius:12px;margin-bottom:16px;">
         <div style="width:44px;height:44px;border-radius:10px;background:${isLate ? '#fce8e8' : '#e8f5e9'};display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;">${escapeHtml(cfg.icon)}</div>
         <div>
@@ -5107,6 +5159,9 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
         <div style="font-size:12px;color:${modifyTitleFg};margin-top:2px;">${modifyWhy}</div>
         ${renderDatesInWords(modifiedDates, modifyTitleFg)}
         ${renderTimeline(modifiedDates, '#4a8c3f')}
+      </div>
+      <div style="text-align:center;margin-top:14px;">
+        <button type="button" data-action="reschedule-undo" data-plant="${escapeHtml(plantId)}" data-task="${escapeHtml(taskId)}" style="background:none;border:none;padding:6px 8px;font-size:13px;color:#6b7c6b;cursor:pointer;">${t('reschedule.notDoneUndo')}</button>
       </div>
     </div>`;
 
@@ -5140,13 +5195,30 @@ function showReschedulePrompt(plantId, taskId, displacement, mostRecentDueDate) 
   }
 
   overlay.innerHTML = cardHtml;
-  overlay.addEventListener('click', handleEvent);
+  overlay.addEventListener('click', (e) => {
+    // BL-016: tapping outside the card counts as Keep.
+    if (e.target === overlay) { overlay.querySelector('[data-action="reschedule-keep-original"]')?.click(); return; }
+    handleEvent(e);
+  });
+  rescheduleEscHandler = (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    overlay.querySelector('[data-action="reschedule-keep-original"]')?.click();
+  };
+  document.addEventListener('keydown', rescheduleEscHandler, true);
   document.body.appendChild(overlay);
 }
+
+let rescheduleEscHandler = null;
 
 function closeReschedulePrompt() {
   const el = document.getElementById('reschedule-overlay');
   if (el) el.remove();
+  if (rescheduleEscHandler) {
+    document.removeEventListener('keydown', rescheduleEscHandler, true);
+    rescheduleEscHandler = null;
+  }
 }
 
 export function closeSheet() {
@@ -7972,7 +8044,18 @@ async function handleEvent(e) {
       break;
     }
 
-    // The prompt is a required choice (decided Dec 2026): there is no close.
+    // BL-016 (Dec 4, 2026): closing the prompt without choosing (outside tap,
+    // Esc) counts as Keep; "Not done yet? Undo" takes the completion back.
+    case 'reschedule-undo': {
+      closeReschedulePrompt();
+      deferredDoneToast = null;
+      if (plantId && taskId) {
+        undoMarkTaskDone(plantId, taskId);
+        renderApp();
+      }
+      break;
+    }
+
     case 'reschedule-keep-original': {
       const direction = target.dataset.direction ?? null;
       const daysOffset = Number(target.dataset.days ?? 0);
@@ -7995,6 +8078,7 @@ async function handleEvent(e) {
           days_offset: daysOffset,
           recurrence_type: recurrenceType,
         });
+        showDeferredDoneToast(plantId, taskId, false);
       }
       break;
     }
@@ -8035,6 +8119,7 @@ async function handleEvent(e) {
         recurrence_type: recurrenceType,
       });
       renderApp();
+      showDeferredDoneToast(plantId, taskId, true);
       break;
     }
 

@@ -4373,3 +4373,47 @@ body.photo-overlay-open {
 .slideshow-dot.active {
   background: #3a6b3a;
 }
+
+/* ===== Swipe on Caring task rows (src/swipeRows.js) ===== */
+/* Right = Done, left = Skip this time. The colored layer is a sibling placed
+   under the row, so the row's parent is the positioning box. */
+.needs-attention-list,
+.upcoming-row {
+  position: relative;
+}
+
+.swipe-row {
+  position: relative;
+  touch-action: pan-y;
+}
+
+.swipe-under {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px;
+  box-sizing: border-box;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.swipe-under--right { justify-content: flex-start; }
+.swipe-under--left  { justify-content: flex-end; }
+
+.swipe-under--done    { background: #3b6d11; color: #fff; }
+.swipe-under--skip    { background: #e0a030; color: #412402; }
+.swipe-under--blocked { background: #e4e2da; color: #5f5e5a; font-size: 20px; font-weight: 400; }
+
+/* A swiped Upcoming card slides under its date, not over it. */
+.upcoming-date-col {
+  position: relative;
+  z-index: 1;
+  background: #f4f6f2;
+}
+
+.swipe-under-icon { font-size: 16px; }

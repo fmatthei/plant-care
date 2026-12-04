@@ -99,6 +99,50 @@ export function computeNextDue(task) {
   return addDays(task.lastDone, task.frequencyDays ?? DEFAULT_INTERVAL_DAYS);
 }
 
+// The date a skip moves a task to: past its current occurrence, on its usual
+// rhythm. A task that is due or overdue moves to its next date after today; one
+// that isn't due yet (Upcoming) skips that upcoming date and keeps the one after
+// it. Null for tasks that can't be skipped (one-off, no schedule). Same rule as
+// dueAfterSkip() in supabase/functions/mcp/index.ts — keep the two in step.
+export function dueAfterSkip(task, today) {
+  const recType = task.recurrenceType ?? task.recurrence?.type ?? 'interval';
+  if (recType === 'one-off') return null;
+  const current = computeNextDue(task);
+  if (!current) return null;
+  if (recType === 'weekdays') {
+    const days = task.weekdays ?? [];
+    if (!days.length) return null;
+    return nextWeekdayOccurrence(days, true, current > today ? current : today);
+  }
+  if (recType === 'yearly') {
+    if (task.recurrenceMonth == null || task.recurrenceDay == null) return null;
+    // Step past today as well as past the current due date: a task several
+    // years overdue would otherwise move only one year and stay overdue.
+    // Feb 29 → Mar 1 fallback comes from nextYearlyOccurrence.
+    const from = current > today ? current : today;
+    return nextYearlyOccurrence(task.recurrenceMonth, task.recurrenceDay, addDays(from, 1));
+  }
+  const every = task.frequencyDays ?? DEFAULT_INTERVAL_DAYS;
+  if (!every || every < 1) return null;
+  if (current > today) return addDays(current, every);
+  // Anchor = most recent due date ≤ today.
+  let anchor;
+  if (task.nextDueOverride) {
+    anchor = task.nextDueOverride;
+  } else if (!task.lastDone) {
+    anchor = today;
+  } else {
+    anchor = task.lastDone;
+    while (addDays(anchor, every) <= today) anchor = addDays(anchor, every);
+  }
+  // A manual due date far in the past would otherwise move forward only one
+  // cycle and leave the task still overdue. Keep stepping on the same lattice
+  // until the next date is after today.
+  let next = addDays(anchor, every);
+  while (next <= today) next = addDays(next, every);
+  return next;
+}
+
 // True if task has a recurrence occurrence on dateStr, projecting forward from its next due date.
 // Used by the Caring tab Upcoming section to render every occurrence within the 7-day window.
 export function taskOccursOnDate(task, dateStr) {

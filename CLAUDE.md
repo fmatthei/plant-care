@@ -63,14 +63,12 @@ supabase/functions/<name>/index.ts   # Edge Functions (no _shared/)
 supabase/functions/get-calendar-feed/logic.ts   # the feed's date/ICS helpers (tested)
 tests/  e2e/        # vitest unit tests / Playwright smoke test
 .env                # VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, QA_EMAIL, QA_PASSWORD
-
-/app.js             # LEGACY (~2,200 lines) — NOT loaded. Do not edit.
-/config.js          # LEGACY — NOT imported anywhere. Do not edit.
 ```
 
-`index.html` loads `/src/app.js` only. The root-level `app.js` and `config.js`
-are pre-Vite remnants. If a brief says "edit `app.js`", confirm it means
-`src/app.js`.
+`index.html` loads `/src/app.js` and `/src/style.css` only. The pre-Vite
+root-level `app.js`, `config.js` and `style.css` have all been deleted — the
+live files are the ones under `src/`. If a brief says "edit `app.js`" or
+"edit `style.css`", it means the `src/` copy.
 
 ## Module-level state (in src/app.js, the STATE section near the top)
 

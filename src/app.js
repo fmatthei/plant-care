@@ -3465,7 +3465,7 @@ function renderHome() {
 
   document.getElementById('app').innerHTML = html;
 
-  attachDevToolsTrigger(); // DEV TOOLS — remove before public launch
+  attachDevToolsTrigger(); // DEV TOOLS — admin-only, kept in production (see src/devtools.js)
 
   if (showCoachMark) {
     setTimeout(() => renderCoachMark(), 50);
@@ -8877,7 +8877,7 @@ async function handleEvent(e) {
       handleSavePlant();
       break;
 
-    // DEV TOOLS — remove before public launch
+    // DEV TOOLS — admin-only, kept in production (see src/devtools.js)
     case 'dev-seed-empty':     showDevToolsConfirm('empty',     'Empty state');  break;
     case 'dev-seed-heavy-v4':  showDevToolsConfirm('heavy-v4',  'Heavy v4');     break;
     case 'dev-seed-reminders-test': showDevToolsConfirm('reminders-test', 'Reminders Test'); break;

@@ -12,6 +12,10 @@
 // optional earlier date, which the app doesn't have), undo_task_done =
 // undoMarkTaskDone(), add_note = addNote() (text only), add_plant = Add Plant +
 // Add Task, change_task_schedule = the schedule / pause fields of Edit Task.
+// start_photo_upload + finish_photo_upload = Add Note with a photo (BL-018):
+// Claude can't hand a chat photo to a tool, so it resizes the photo in its own
+// code workspace and uploads it to a signed upload URL (the user allows this
+// host under Claude's Allowed websites), then the second tool saves the note.
 //
 // Dates: get-calendar-feed/logic.ts (the server-side port of src/dates.js,
 // tested by npm test against the same cases). Its todayStr() is anchored to
@@ -140,6 +144,46 @@ function scheduleKey(r: Db): string {
   if (type === 'yearly') return `yearly:${r.month}-${r.day}`;
   if (type === 'one-off') return 'one-off';
   return `interval:${r?.every ?? 7}`;
+}
+
+// ------------------------------------------------------------- photos ---
+
+// As in src/app.js: PLANT_PHOTOS_BUCKET, PHOTO_CAP_PER_PLANT, and the photo
+// lives at <plant id>/<name>.jpg with its ~240 px copy at <name>.thumb.jpg.
+const PHOTOS_BUCKET = 'plant-photos';
+const PHOTO_CAP = 5;
+// Uploads from Claude are named claude-<ms>-<random>.jpg, so leftovers of an
+// unfinished upload can be told apart from the app's files and cleaned up.
+const CLAUDE_PHOTO_RE = /^([0-9a-f-]{36})\/(claude-\d+-[a-z0-9]+)\.jpg$/;
+const MAX_PHOTO_BYTES = 3 * 1024 * 1024;
+// Signed upload URLs last 2 hours; a leftover is removed once safely past that.
+const LEFTOVER_AFTER_MS = 3 * 60 * 60 * 1000;
+
+const thumbPath = (path: string) => path.replace(/\.jpg$/, '.thumb.jpg');
+
+function storagePath(url: string | null): string | null {
+  const m = url?.match(new RegExp(`/${PHOTOS_BUCKET}/(.+)$`));
+  return m ? m[1] : null;
+}
+
+// What Claude runs in its code workspace: turn the photo upright (EXIF), make
+// the 1200 px copy and the 240 px thumbnail the app makes (compressImage()),
+// and upload both. Saving without EXIF also drops the phone's location data.
+function uploadScript(photoUrl: string, thumbUrl: string): string {
+  return [
+    'SRC="/mnt/user-data/uploads/<the photo file>"',
+    'python3 - "$SRC" <<\'PY\'',
+    'import sys',
+    'from PIL import Image, ImageOps',
+    "im = ImageOps.exif_transpose(Image.open(sys.argv[1])).convert('RGB')",
+    "for size, quality, out in ((1200, 80, '/tmp/plantcare_photo.jpg'), (240, 75, '/tmp/plantcare_thumb.jpg')):",
+    '    copy = im.copy()',
+    '    copy.thumbnail((size, size))',
+    "    copy.save(out, 'JPEG', quality=quality)",
+    'PY',
+    `curl -sS --fail-with-body -X PUT -H 'Content-Type: image/jpeg' -H 'cache-control: max-age=31536000' --data-binary @/tmp/plantcare_photo.jpg '${photoUrl}'`,
+    `curl -sS --fail-with-body -X PUT -H 'Content-Type: image/jpeg' -H 'cache-control: max-age=31536000' --data-binary @/tmp/plantcare_thumb.jpg '${thumbUrl}'`,
+  ].join('\n');
 }
 
 // ------------------------------------------------- per-request data layer ---
@@ -921,7 +965,7 @@ function buildServer(supabase: Db, userId: string) {
     title: 'Add a note',
     description:
       'Adds a text note to a plant as the signed-in person (no photo) and notifies the rest of the household, ' +
-      "like Add Note in the app. Use the user's own words.",
+      "like Add Note in the app. Use the user's own words. To save a photo from the chat, use start_photo_upload instead.",
     inputSchema: z.object({
       household: householdArg,
       plant: z.string().describe('Plant name (or part of it).'),
@@ -941,6 +985,181 @@ function buildServer(supabase: Db, userId: string) {
     }).select('id, created_at').single());
     const notification = await d.notifyHousehold({ household_id: hh.id, event_type: 'note_added', plant_name: p.name });
     return { added_to: p.name, by: hh.myName, note: note.trim(), note_id: inserted.id, notification };
+  }));
+
+  // ----------------------------------------------------------- photo notes ---
+
+  const bucket = () => supabase.storage.from(PHOTOS_BUCKET);
+
+  // Photos counted toward the cap, like countPlantPhotos() in src/app.js.
+  async function countPhotos(plantId: string): Promise<number> {
+    const { count, error } = await supabase.from('notes').select('id', { count: 'exact', head: true })
+      .eq('plant_id', plantId).not('photo_url', 'is', null).is('deleted_at', null);
+    if (error) throw new Error(error.message);
+    return count ?? 0;
+  }
+
+  async function oldestPhoto(plantId: string): Promise<Db | null> {
+    const rows: Db[] = await q(supabase.from('plant_photos').select('id, note_id, storage_url, created_at')
+      .eq('plant_id', plantId).order('created_at', { ascending: true }).limit(1));
+    return rows[0] ?? null;
+  }
+
+  // deletePlantPhoto() in src/app.js: the file and its thumbnail, the
+  // plant_photos row, and the note's photo_url (the note and its text stay).
+  // Files outside the plant's own folder (shared test-assets/) are left alone.
+  async function deletePhoto(row: Db, plantId: string) {
+    const path = storagePath(row.storage_url);
+    if (path?.startsWith(`${plantId}/`)) await bucket().remove([path, thumbPath(path)]);
+    await q(supabase.from('plant_photos').delete().eq('id', row.id).select('id'));
+    if (row.note_id) await q(supabase.from('notes').update({ photo_url: null }).eq('id', row.note_id).select('id'));
+  }
+
+  // Removes uploads from Claude that were never finished (no note points at
+  // them) once their upload URL has long expired. Best effort.
+  async function removeLeftovers(plantId: string) {
+    try {
+      const { data: files } = await bucket().list(plantId, { limit: 1000, search: 'claude-' });
+      const cutoff = Date.now() - LEFTOVER_AFTER_MS;
+      const stale = (files ?? [])
+        .filter((f: Db) => /^claude-\d+-[a-z0-9]+\.jpg$/.test(f.name) && Number(f.name.split('-')[1]) < cutoff)
+        .map((f: Db) => `${plantId}/${f.name}`);
+      if (!stale.length) return;
+      const urls = stale.map((p: string) => bucket().getPublicUrl(p).data.publicUrl);
+      const [inNotes, inPhotos]: Db[][] = await Promise.all([
+        q(supabase.from('notes').select('photo_url').in('photo_url', urls)),
+        q(supabase.from('plant_photos').select('storage_url').in('storage_url', urls)),
+      ]);
+      const used = new Set([...inNotes.map((r) => r.photo_url), ...inPhotos.map((r) => r.storage_url)]);
+      const unused = stale.filter((_p: string, i: number) => !used.has(urls[i]));
+      if (unused.length) await bucket().remove(unused.flatMap((p: string) => [p, thumbPath(p)]));
+    } catch (err) {
+      console.error('mcp: leftover photo cleanup failed', err);
+    }
+  }
+
+  function capMessage(plantName: string, oldest: Db | null) {
+    return `${plantName} already has ${PHOTO_CAP} photos, the most a plant can have. Ask the user whether to replace the ` +
+      `oldest one${oldest ? ` (added ${String(oldest.created_at).slice(0, 10)})` : ''}; only if they say yes, call again ` +
+      'with replace_oldest: true. Replacing removes that photo; its note text stays.';
+  }
+
+  server.registerTool('start_photo_upload', {
+    title: 'Start saving a photo to a plant',
+    description:
+      'Step 1 of 2 for saving a photo the user attached in this chat to a plant, as a photo note (like Add Note with a ' +
+      'photo in the app). Returns two one-time upload URLs and a script. Then: (1) run the script with your code execution ' +
+      'tool, putting the photo\'s path in /mnt/user-data/uploads into SRC; it turns the photo upright, makes the two sizes ' +
+      'Plant Care uses and uploads them; (2) call finish_photo_upload with the upload_id and the user\'s note text, if any. ' +
+      'One photo per call. If the plant already has 5 photos this fails and says so: ask the user whether to replace the ' +
+      'oldest, and only on a yes call again with replace_oldest: true. If an upload is refused by your workspace\'s network ' +
+      'proxy (HTTP 403, or curl exit code 56), tell the user the upload was blocked and that this site must be added under ' +
+      'Settings → Capabilities → Allowed websites in Claude: ' + new URL(Deno.env.get('SUPABASE_URL') ?? 'https://invalid').host + '.',
+    inputSchema: z.object({
+      household: householdArg,
+      plant: z.string().describe('Plant name (or part of it).'),
+      replace_oldest: z.boolean().optional().describe('true only after the user agreed to replace the oldest photo.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  }, tool(async ({ household, plant, replace_oldest }: { household?: string; plant: string; replace_oldest?: boolean }) => {
+    const hh = await d.resolveHousehold(household);
+    const { plants } = await d.loadHousehold(hh.id);
+    const p = d.findPlant(plants, plant, hh.name);
+    await removeLeftovers(p.id);
+    if (!replace_oldest && await countPhotos(p.id) >= PHOTO_CAP) throw new Error(capMessage(p.name, await oldestPhoto(p.id)));
+
+    const path = `${p.id}/claude-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.jpg`;
+    const [photo, thumb] = await Promise.all([
+      q(bucket().createSignedUploadUrl(path)),
+      q(bucket().createSignedUploadUrl(thumbPath(path))),
+    ]);
+    return {
+      plant: p.name,
+      household: hh.name,
+      upload_id: path,
+      expires: 'in 2 hours',
+      script: uploadScript(photo.signedUrl, thumb.signedUrl),
+      next: 'Run the script (set SRC to the photo), then call finish_photo_upload with this upload_id.',
+    };
+  }));
+
+  server.registerTool('finish_photo_upload', {
+    title: 'Finish saving a photo to a plant',
+    description:
+      'Step 2 of 2 (after start_photo_upload and its script ran): saves the uploaded photo as a note on the plant as the ' +
+      'signed-in person and notifies the rest of the household, like Add Note with a photo in the app. The note text is ' +
+      'optional (use the user\'s own words; without text the app shows "No note added."). With replace_oldest: true (only ' +
+      'after the user agreed) the plant\'s oldest photo is removed first if it is at the 5-photo limit. Calling it again ' +
+      'for the same upload_id does not add a second note.',
+    inputSchema: z.object({
+      household: householdArg,
+      upload_id: z.string().describe('The upload_id start_photo_upload returned.'),
+      note: z.string().max(2000).optional().describe('The note text, if the user gave any.'),
+      replace_oldest: z.boolean().optional().describe('true only if the user agreed to replace the oldest photo.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  }, tool(async ({ household, upload_id, note, replace_oldest }: { household?: string; upload_id: string; note?: string; replace_oldest?: boolean }) => {
+    const m = upload_id.match(CLAUDE_PHOTO_RE);
+    if (!m) throw new Error('That is not an upload_id from start_photo_upload.');
+    const hh = await d.resolveHousehold(household);
+    const { plantById } = await d.loadHousehold(hh.id);
+    const p = plantById[m[1]];
+    if (!p) throw new Error(`That upload is not for a plant in ${hh.name}.`);
+    const photoUrl: string = bucket().getPublicUrl(upload_id).data.publicUrl;
+
+    const done: Db[] = await q(supabase.from('plant_photos').select('note_id').eq('storage_url', photoUrl).limit(1));
+    if (done.length) return { added_to: p.name, result: 'already saved — nothing changed', note_id: done[0].note_id };
+
+    // The photo must be there and be a JPEG of a sensible size.
+    const { data: blob, error: dlErr } = await bucket().download(upload_id);
+    if (dlErr || !blob) throw new Error('The photo is not uploaded yet. Run the script from start_photo_upload first (and check its output for errors).');
+    const head = new Uint8Array(await blob.slice(0, 3).arrayBuffer());
+    if (blob.size > MAX_PHOTO_BYTES || head[0] !== 0xff || head[1] !== 0xd8 || head[2] !== 0xff) {
+      await bucket().remove([upload_id, thumbPath(upload_id)]);
+      throw new Error('The uploaded file is not a JPEG photo under 3 MB, so it was removed. Run the script as given (it makes the JPEG), then try again with a new start_photo_upload.');
+    }
+    const { data: thumbFiles } = await bucket().list(p.id, { search: thumbPath(upload_id).split('/')[1] });
+    const hasThumb = (thumbFiles ?? []).length > 0;
+
+    let replaced: string | null = null;
+    if (await countPhotos(p.id) >= PHOTO_CAP) {
+      const oldest = await oldestPhoto(p.id);
+      if (!replace_oldest) throw new Error(capMessage(p.name, oldest));
+      if (oldest) {
+        await deletePhoto(oldest, p.id);
+        replaced = String(oldest.created_at).slice(0, 10);
+      }
+    }
+
+    // Same rows as runSaveNoteFlowInner() / addNote() in src/app.js.
+    const text = (note ?? '').trim();
+    const inserted: Db = await q(supabase.from('notes').insert({
+      plant_id: p.id,
+      household_member_id: hh.myMemberId,
+      note: text,
+      task_id: null,
+      is_default_photo: false,
+      photo_url: photoUrl,
+      photo_added_at: 'now',
+    }).select('id').single());
+    const { error: ppErr } = await supabase.from('plant_photos').insert({ plant_id: p.id, note_id: inserted.id, storage_url: photoUrl });
+    if (ppErr) {
+      // Like the app: no note whose photo can't be managed. The upload stays, so
+      // a retry of finish_photo_upload can still save it.
+      await supabase.from('notes').update({ deleted_at: new Date().toISOString() }).eq('id', inserted.id);
+      throw new Error(`could not save the photo (${ppErr.message})`);
+    }
+    const notification = await d.notifyHousehold({ household_id: hh.id, event_type: 'note_added', plant_name: p.name });
+    return {
+      added_to: p.name,
+      by: hh.myName,
+      note: text || '(no text; shows "No note added.")',
+      note_id: inserted.id,
+      ...(replaced ? { replaced_oldest_photo_from: replaced } : {}),
+      ...(hasThumb ? {} : { thumbnail: 'missing; the app shows the full photo in lists instead' }),
+      photos_now: await countPhotos(p.id),
+      notification,
+    };
   }));
 
   return server;

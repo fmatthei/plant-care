@@ -1,4 +1,4 @@
-// Admin-only dev tools (seed data, onboarding reset, debug info), opened by a long-press on the build time in the menu.
+// Admin-only dev tools (seed data, onboarding reset, debug info), opened by a long-press on the build time at the bottom of the home screen.
 // Moved unchanged from app.js. Kept in production for now (decision 2026-12-01).
 
 import {
@@ -9,7 +9,7 @@ import {
 } from './app.js';
 
 // ============================================================
-// DEV TOOLS — remove before public launch
+// DEV TOOLS — admin-only, kept in production (decision 2026-12-01)
 // ============================================================
 
 export function attachDevToolsTrigger() {

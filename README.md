@@ -117,7 +117,7 @@ src/app.js           # the app (~9,700 lines): state, data loading, every screen
 src/dates.js         # date & recurrence maths — pure, tested, the source of truth
 src/i18n.js          # English + Spanish strings, t() / tn() / displayLocale()
 src/constants.js     # preset tasks, care icons, poll timings, VAPID public key
-src/devtools.js      # admin-only seed/debug panel (long-press the build stamp in the menu)
+src/devtools.js      # admin-only seed/debug panel (long-press the build stamp on the home screen)
 src/photoZoom.js     # pinch / pan / double-tap / swipe gestures for photos
 src/swipeRows.js     # swipe a Caring row: right = Done, left = Skip this time
 src/style.css        # all styles
@@ -186,9 +186,6 @@ Two separate mechanisms:
 - `mcp/` — a local stdio MCP server prototype that signs in as one user, so
   Claude Desktop/Code can query plant care over the same RLS rules.
 - `docs/` — translation worksheets and a design note or two.
-- `app.js`, `config.js` and `style.css` **at the repo root** are pre-Vite
-  leftovers. They are not loaded by anything — don't edit them. The live files
-  are the ones under `src/`.
 - `design-system-audit.txt`, `extract-design-tokens.py` — one-off analysis.
 
 ## Deploying

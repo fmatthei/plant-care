@@ -3549,7 +3549,7 @@ body.menu-open {
   color: #fff;
 }
 
-/* DEV TOOLS — remove before public launch */
+/* DEV TOOLS — admin-only, kept in production (see src/devtools.js) */
 .dev-tools-btn {
   display: block;
   width: 100%;

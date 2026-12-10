@@ -10,7 +10,8 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "private": true,
+  "license": "UNLICENSED",
   "description": "",
   "devDependencies": {
     "@playwright/test": "1.65.1",

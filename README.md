@@ -211,3 +211,7 @@ the QA account and how to verify changes in a real browser, the UI patterns
 (event delegation, sheets, thumbnail tiers), the photo system, and the
 conventions this codebase actually follows. Read it before changing date logic,
 photos or the service worker.
+
+## License
+
+Copyright (c) 2026 Fernando Matthei. All rights reserved.
